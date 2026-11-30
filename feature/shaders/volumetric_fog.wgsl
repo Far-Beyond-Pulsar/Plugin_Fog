@@ -749,7 +749,7 @@ fn shadow_map_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
         let dist = length(p - cameras[0].position_near.xyz);
         let sel = shadow_csm_select(dist, fog_globals.csm_splits);
         layer = light.shadow_index + sel.cascade_a;
-    } else if light.light_type == LIGHT_POINT {
+    } else if light_shadow_is_cube(light) {
         layer = light.shadow_index + point_light_face(p - light.position_range.xyz);
     }
 

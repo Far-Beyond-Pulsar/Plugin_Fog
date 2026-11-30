@@ -352,7 +352,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     global_bytes[7] = 0.1f32.to_bits();
     global_bytes[12..16].copy_from_slice(&[192, 108, 128, 1]);
     let globals = buffer(&device, bytemuck::cast_slice(&global_bytes), uniform);
-    let lights = buffer(&device, &[0; 128], storage);
+    let lights = buffer(&device, &[0; helio_light_api::GPU_LIGHT_BYTES], storage);
     let indices = buffer(&device, &[0; 1920], storage);
     let indirect = buffer(&device, &[0; 40], storage);
     let resolved = buffer(&device, &[0; 64], storage);
@@ -499,8 +499,8 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     near(v[8], (-1.32f32).exp(), 1e-6);
 }
 
-fn point_light(shadow_strength: f32) -> [u32; 32] {
-    let mut words = [0u32; 32];
+fn point_light(shadow_strength: f32) -> [u32; helio_light_api::GPU_LIGHT_BYTES / 4] {
+    let mut words = [0u32; helio_light_api::GPU_LIGHT_BYTES / 4];
     words[3] = 20f32.to_bits();
     for value in &mut words[8..12] {
         *value = 1f32.to_bits();
@@ -936,7 +936,7 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
     );
     let lights = buffer(
         &device,
-        &[0; 128 * 270],
+        &[0; helio_light_api::GPU_LIGHT_BYTES * 270],
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
@@ -982,7 +982,7 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
             helio_core::BufferHandle {
                 buffer: lights.clone(),
                 epoch: 0,
-                row_bytes: 128,
+                row_bytes: helio_light_api::GPU_LIGHT_BYTES as u64,
                 content_generation: scene.frame,
             },
         ))));
@@ -1030,7 +1030,7 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
             one_light * count as f32 * 0.015,
         );
     }
-    queue.write_buffer(&lights, 0, &[0; 128 * 270]);
+    queue.write_buffer(&lights, 0, &[0; helio_light_api::GPU_LIGHT_BYTES * 270]);
     assert_eq!(
         sample(&world, &mut scene, &mut graph)[0],
         0.0,
@@ -1192,7 +1192,7 @@ fn smooth_case(local: bool) {
             helio_core::BufferHandle {
                 buffer: lights.clone(),
                 epoch: 0,
-                row_bytes: 128,
+                row_bytes: helio_light_api::GPU_LIGHT_BYTES as u64,
                 content_generation: scene.frame,
             },
         ))));
@@ -1365,7 +1365,7 @@ fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
             helio_core::BufferHandle {
                 buffer: lights.clone(),
                 epoch: 0,
-                row_bytes: 128,
+                row_bytes: helio_light_api::GPU_LIGHT_BYTES as u64,
                 content_generation: scene.frame,
             },
         ))));
