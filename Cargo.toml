@@ -22,6 +22,10 @@ plugin_editor_api = { workspace = true, optional = true }
 pulsar_plugins = { workspace = true }
 # The plugin's crates.
 fog_component = { workspace = true }
+helio-pass-volumetric-fog = { workspace = true }
+# The renderer config the fog's settings go into, and their registration.
+helio = { workspace = true }
+pulsar_settings = { workspace = true }
 fog_editor = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }

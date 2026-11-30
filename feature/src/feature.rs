@@ -8,7 +8,9 @@ use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::{color, media, FrameNode, Slot};
 
-use crate::{FogCompositePass, VolumetricFogPass, FOGGED_HDR, FOG_ACCUM, FOG_PARAMETERS};
+use crate::{
+    FogCompositePass, FogSettings, VolumetricFogPass, FOGGED_HDR, FOG_ACCUM, FOG_PARAMETERS,
+};
 
 /// Volumetric fog ([`crate`]).
 pub struct FogFeature;
@@ -33,7 +35,13 @@ impl Feature for FogFeature {
                 "Passes: Post",
                 "Accumulates volumetric fog lit by the shadowed lights.",
                 |build| {
+                    let settings = build
+                        .env
+                        .setting::<FogSettings>()
+                        .copied()
+                        .unwrap_or_default();
                     let pass = VolumetricFogPass::new(build.env.device)
+                        .with_settings(build.env.device, &settings)
                         .with_sun_transmittance(sun_transmittance::current(build.env));
                     build.graph.add_pass(Box::new(pass));
                     media::publish(

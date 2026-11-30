@@ -6,6 +6,14 @@ use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use engine_backend::subsystems::render::RenderFeatureRegistration;
 use fog_component::{GlobalFogComponent, LocalFogVolumeComponent};
 
+/// The volumetric fog settings from the project's `fog` settings.
+fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
+    use engine_backend::subsystems::render::helio_renderer::project_settings;
+    config.with_feature(helio_pass_volumetric_fog::FogSettings::from_settings(
+        &project_settings::resolved(&helio_pass_volumetric_fog::FOG),
+    ))
+}
+
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
@@ -25,13 +33,21 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         derivation: Some(fog_component::derivation),
     });
 
-    // The volumetric medium and its composite; they read no project settings
-    // through the renderer config.
+    // The volumetric medium and its composite, configured from the project's
+    // `fog` settings.
     p.add(RenderFeatureRegistration {
         origin: p.origin(),
         features: fog_component::render_features,
-        configure: |config| config,
+        configure: configure_renderer,
     });
+
+    // The project's `fog` settings group.
+    p.add(
+        pulsar_settings::project::rendering::SettingsGroupRegistration {
+            origin: p.origin(),
+            group: &helio_pass_volumetric_fog::FOG,
+        },
+    );
 }
 
 #[cfg(test)]

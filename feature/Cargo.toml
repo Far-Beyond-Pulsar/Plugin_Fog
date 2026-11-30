@@ -21,6 +21,7 @@ serde_json = { workspace = true, optional = true }
 helio-scene-join = { workspace = true }
 helio-frame-api = { workspace = true }
 helio-feature-api = { workspace = true }
+helio-settings = { workspace = true }
 pulsar_reflection = { workspace = true }
 helio-core = { workspace = true }
 wgpu = { workspace = true }

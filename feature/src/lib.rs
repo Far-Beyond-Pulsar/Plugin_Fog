@@ -38,6 +38,8 @@
 pub mod feature;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
+mod settings;
+pub use settings::{FogSettings, FOG};
 pub mod scene_rows;
 pub use feature::FogFeature;
 pub use scene_rows::FogRowSources;
@@ -262,6 +264,24 @@ fn make_grid(
 }
 
 impl VolumetricFogPass {
+    /// Computes views without a settings row of their own as `settings` says:
+    /// the row goes in the view-settings buffer the pass binds when nothing
+    /// publishes one. With the default settings the buffer stays empty, so
+    /// the shader's own values (and the pass's setters) apply.
+    pub fn with_settings(mut self, device: &wgpu::Device, settings: &FogSettings) -> Self {
+        if *settings != FogSettings::default() {
+            use wgpu::util::DeviceExt as _;
+            self.fallback_settings = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Fog Host View Settings"),
+                contents: bytemuck::bytes_of(&settings.row),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+            self.resolve_bg = None;
+            self.classify_bg = None;
+        }
+        self
+    }
+
     /// Lights the medium through the sun's transmittance `sun` published
     /// (none: the sun reaches every froxel).
     pub fn with_sun_transmittance(mut self, sun: Option<SunTransmittance>) -> Self {
@@ -612,7 +632,10 @@ impl VolumetricFogPass {
             "Fog Empty Local Media",
             std::mem::size_of::<LocalFogVolumeRow>() as u64,
         );
-        let fallback_settings = empty_storage("Fog Empty View Settings", 48);
+        let fallback_settings = empty_storage(
+            "Fog Empty View Settings",
+            std::mem::size_of::<VolumetricFogSettingsRow>() as u64,
+        );
         let clusters_buf = empty_storage("Fog Cluster Light Lists", (24 * 14 * 32 * 65 * 4) as u64);
         let resolved_fog_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Fog Resolved Parameters"),
