@@ -83,8 +83,8 @@ const FMT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// `ActiveMedia` up to its trailing `lights` array: 32 header words plus the
 /// volume, global and local lists of 64 each (volumetric_fog.wgsl).
 const ACTIVE_MEDIA_HEADER_BYTES: u64 = (32 + 64 * 2) * 4;
-/// Stride of a `"scene_lights"` row (the shader's full 128-byte `GpuLight`).
-const LIGHT_ROW_BYTES: u64 = 128;
+/// Stride of a `"scene_lights"` row (the lights' `GpuLight`).
+const LIGHT_ROW_BYTES: u64 = helio_light_api::GPU_LIGHT_BYTES as u64;
 /// The volumetric fog shader with the snippets it reads ahead of it.
 pub fn shader_source() -> String {
     let source = include_str!("../shaders/volumetric_fog.wgsl");
@@ -653,7 +653,7 @@ impl VolumetricFogPass {
         });
         let fallback_lights = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Fog Empty Lights"),
-            size: 128,
+            size: LIGHT_ROW_BYTES,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
