@@ -45,4 +45,42 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         order: 20,
         create_entry: Some("environment_local_fog_volume"),
     });
+
+    p.add(CreateEntry {
+        origin: p.origin(),
+        id: "environment_ray_fog",
+        menu_label: None,
+        environment_label: Some("Ray Fog"),
+        quick_add: None,
+        offered: None,
+        order: 430,
+        create: level_editor::add_ray_fog,
+    });
+
+    p.add(EnvironmentListing {
+        origin: p.origin(),
+        class_name: "RayFogComponent",
+        label: "Ray Fog",
+        order: 30,
+        create_entry: Some("environment_ray_fog"),
+    });
+
+    p.add(CreateEntry {
+        origin: p.origin(),
+        id: "environment_ray_fog_volume",
+        menu_label: None,
+        environment_label: Some("Ray Fog Volume"),
+        quick_add: None,
+        offered: None,
+        order: 440,
+        create: level_editor::add_ray_fog_volume,
+    });
+
+    p.add(EnvironmentListing {
+        origin: p.origin(),
+        class_name: "RayFogVolumeComponent",
+        label: "Ray Fog Volume",
+        order: 40,
+        create_entry: Some("environment_ray_fog_volume"),
+    });
 }
