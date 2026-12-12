@@ -1,0 +1,607 @@
+//!use helio_prelude
+//!use light_list
+//!use shadow_atlas
+//!use shadow_lookup
+//!use shadow_visibility
+
+// ── Ray fog: resolve and march ───────────────────────────────────────────────
+//
+// A medium that is only seen where light crosses it. It adds in-scattered light
+// and nothing else: no extinction, no ambient, no sky term. For each pixel of a
+// reduced-resolution grid the march integrates, along the view ray,
+//
+//     S = sum over steps of  sigma(x) * phase(cos) * L_light * V_light(x) * dt
+//
+// from the eye to the nearest of the surface, the medium's range and the
+// volume's exit, then bounds it with a soft knee relative to the light itself
+// (`soft_cap`). Every loop here has a constant bound (the constants below, which
+// `helio_pass_ray_fog` tests against its own): a step count, a light count or a
+// volume count the data decides would let one shader run long enough for the
+// driver to reset the device.
+//
+//   cs_resolve  one group: which global row this view takes, which lights are
+//               suns (flagged to take part), and for each volume the local
+//               lights that reach it.
+//   cs_march    one thread per grid pixel.
+//
+// The sun's visibility is the shadow maps' (`shadow_visibility`): one comparison
+// a step against the dynamic and the static casters.
+
+const MAX_GLOBAL_ROWS: u32 = 8u;
+const MAX_VOLUMES: u32 = 64u;
+const MAX_PIXEL_VOLUMES: u32 = 8u;
+const MAX_VOLUME_LIGHTS: u32 = 8u;
+const MAX_SUNS: u32 = 2u;
+const MAX_LIGHT_SCAN: u32 = 256u;
+const MAX_STEPS: u32 = 32u;
+const TAP_BUDGET: u32 = 64u;
+const NONE: u32 = 0xffffffffu;
+const NEAR_METRES: f32 = 0.05;
+// A light's lateral softening when the ray passes through it (metres).
+const MIN_LIGHT_DISTANCE: f32 = 0.05;
+// A volume's lights: all, the sun only, the local lights only.
+const LIGHTS_ALL: u32 = 0u;
+const LIGHTS_SUN_ONLY: u32 = 1u;
+const LIGHTS_LOCAL_ONLY: u32 = 2u;
+const MODE_WISPY: u32 = 1u;
+const SHAPE_BOX: u32 = 0u;
+// Debug views the composite paints from `info`.
+const DEFAULT_SHAFT_CAP: f32 = 0.25;
+
+struct RayFogGlobals {
+    csm_splits: vec4<f32>,
+    // The frame's world origin (hi + lo): heights are world heights.
+    origin_hi: vec4<f32>,
+    origin_lo: vec4<f32>,
+    // The statistics' counters in the frame's stats buffer: pixels, taps, taps cut, cap hits.
+    stat_slots: vec4<u32>,
+    low_size: vec2<u32>,
+    full_size: vec2<u32>,
+    view_id: u32,
+    frame: u32,
+    steps: u32,
+    local_lights: u32,
+    flutter: f32,
+    time: f32,
+    // Wind (frame space, m/s) the wispy volumes drift with, 0 when no source publishes one.
+    wind_x: f32,
+    wind_z: f32,
+}
+
+struct GlobalRow {
+    is_active: u32,
+    view_id: u32,
+    enabled: u32,
+    steps: u32,
+    density: f32,
+    anisotropy: f32,
+    intensity: f32,
+    max_distance: f32,
+    // rgb tint, w the shaft cap.
+    tint: vec4<f32>,
+    height_falloff: f32,
+    height: f32,
+    _p0: f32,
+    _p1: f32,
+}
+
+struct VolumeRow {
+    inv0: vec4<f32>,
+    inv1: vec4<f32>,
+    inv2: vec4<f32>,
+    enabled: u32,
+    shape: u32,
+    mode: u32,
+    lights: u32,
+    density: f32,
+    anisotropy: f32,
+    intensity: f32,
+    max_distance: f32,
+    // rgb tint, w the edge falloff.
+    tint: vec4<f32>,
+    // scale, speed, contrast, warp.
+    wisp: vec4<f32>,
+    // xyz drift (m/s, in the volume's axes), w how much the level's wind carries it.
+    drift: vec4<f32>,
+    // half extents in metres, w the detail.
+    extent: vec4<f32>,
+}
+
+struct Resolved {
+    global_row: u32,
+    sun_count: u32,
+    sun_a: u32,
+    sun_b: u32,
+    volumes_live: u32,
+    lights_dropped: u32,
+    _p0: u32,
+    _p1: u32,
+    vol_light_count: array<u32, 64>,
+    vol_lights: array<u32, 512>,
+}
+
+@group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
+@group(0) @binding(1) var<uniform> g: RayFogGlobals;
+@group(0) @binding(2) var<storage, read> lights: array<GpuLight>;
+@group(0) @binding(3) var<storage, read> shadow_matrices: array<LightMatrix>;
+@group(0) @binding(4) var shadow_atlas: texture_depth_2d_array;
+@group(0) @binding(5) var static_shadow_atlas: texture_depth_2d_array;
+@group(0) @binding(6) var shadow_samp: sampler_comparison;
+@group(0) @binding(7) var scene_depth: texture_depth_2d;
+@group(0) @binding(8) var<storage, read> global_rows: array<GlobalRow>;
+@group(0) @binding(9) var<storage, read> volume_rows: array<VolumeRow>;
+@group(0) @binding(10) var<storage, read_write> resolved: Resolved;
+@group(0) @binding(11) var noise: texture_3d<f32>;
+@group(0) @binding(12) var noise_samp: sampler;
+@group(0) @binding(13) var out_scatter: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(14) var out_info: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(15) var out_depth: texture_storage_2d<r32float, write>;
+@group(0) @binding(16) var<storage, read_write> stats: array<atomic<u32>>;
+
+// ── Resolve ──────────────────────────────────────────────────────────────────
+
+fn cross_inverse_columns(a0: vec3<f32>, a1: vec3<f32>, a2: vec3<f32>) -> mat3x3<f32> {
+    // The inverse of the matrix with rows a0, a1, a2: its columns are the rows'
+    // cross products over the determinant.
+    let c0 = cross(a1, a2);
+    let c1 = cross(a2, a0);
+    let c2 = cross(a0, a1);
+    let det = dot(a0, c0);
+    let s = select(0.0, 1.0 / det, abs(det) > 1e-20);
+    return mat3x3<f32>(c0 * s, c1 * s, c2 * s);
+}
+
+@compute @workgroup_size(64)
+fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
+    let scan = min(arrayLength(&lights), MAX_LIGHT_SCAN);
+    if lid == 0u {
+        // The view's row: an exact view id beats the all-view fallback; the lowest row wins ties.
+        var exact = NONE;
+        var fallback = NONE;
+        let rows = min(arrayLength(&global_rows), MAX_GLOBAL_ROWS);
+        for (var i = 0u; i < MAX_GLOBAL_ROWS; i++) {
+            if i >= rows { break; }
+            let r = global_rows[i];
+            if r.is_active == 0u { continue; }
+            if r.view_id == g.view_id && exact == NONE { exact = i; }
+            if r.view_id == 0xffffffffu && fallback == NONE { fallback = i; }
+        }
+        let pick = select(fallback, exact, exact != NONE);
+        if pick != NONE && global_rows[pick].enabled == 0u {
+            resolved.global_row = NONE;
+        } else {
+            resolved.global_row = pick;
+        }
+    }
+    if lid == 1u {
+        var suns = 0u;
+        var dropped = 0u;
+        var a = NONE;
+        var b = NONE;
+        for (var i = 0u; i < MAX_LIGHT_SCAN; i++) {
+            if i >= scan { break; }
+            let l = lights[i];
+            if light_is_sun(l) && l.god_rays_enabled != 0u {
+                if suns == 0u { a = i; } else if suns == 1u { b = i; } else { dropped++; }
+                suns++;
+            }
+        }
+        resolved.sun_count = min(suns, MAX_SUNS);
+        resolved.sun_a = a;
+        resolved.sun_b = b;
+        resolved.lights_dropped = dropped;
+    }
+    // One thread per volume: the local lights that reach it.
+    let v = lid;
+    var count = 0u;
+    if v < arrayLength(&volume_rows) {
+        let row = volume_rows[v];
+        if row.enabled != 0u && row.lights != LIGHTS_SUN_ONLY {
+            let m = cross_inverse_columns(row.inv0.xyz, row.inv1.xyz, row.inv2.xyz);
+            let centre = m * (-vec3<f32>(row.inv0.w, row.inv1.w, row.inv2.w));
+            let radius = sqrt(dot(m[0], m[0]) + dot(m[1], m[1]) + dot(m[2], m[2]));
+            for (var i = 0u; i < MAX_LIGHT_SCAN; i++) {
+                if i >= scan { break; }
+                let l = lights[i];
+                let local = l.light_type == LIGHT_POINT || l.light_type == LIGHT_SPOT;
+                if local && l.god_rays_enabled != 0u && l.color_intensity.w > 0.0
+                    && distance(l.position_range.xyz, centre) <= l.position_range.w + radius {
+                    if count < MAX_VOLUME_LIGHTS {
+                        resolved.vol_lights[v * MAX_VOLUME_LIGHTS + count] = i;
+                        count++;
+                    }
+                }
+            }
+        }
+    }
+    resolved.vol_light_count[v] = count;
+}
+
+// ── March helpers ────────────────────────────────────────────────────────────
+
+var<private> taps_used: u32;
+var<private> taps_cut: u32;
+var<private> acc_scatter: vec3<f32>;
+var<private> acc_cap: vec3<f32>;
+var<private> acc_weighted_t: f32;
+var<private> acc_weight: f32;
+var<private> pixel_jitter: f32;
+var<private> pixel_origin: vec3<f32>;
+var<private> pixel_dir: vec3<f32>;
+
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// A frame's jitter for this pixel: interleaved gradient noise advanced by the
+// golden ratio, so a pixel's samples cover the step cell over the frames.
+fn pixel_noise(px: vec2<u32>) -> f32 {
+    let ign = fract(52.9829189 * fract(dot(vec2<f32>(px), vec2<f32>(0.06711056, 0.00583715))));
+    return fract(ign + 0.61803398875 * f32(g.frame % 64u));
+}
+
+fn sun_slot(i: u32) -> u32 {
+    return select(resolved.sun_b, resolved.sun_a, i == 0u);
+}
+
+// The light's visibility at `p` (1 lit): one comparison against the maps, or -1
+// when the pixel's tap budget is spent (the sample is dropped and counted).
+fn light_visibility(light: GpuLight, p: vec3<f32>) -> f32 {
+    if taps_used >= TAP_BUDGET {
+        taps_cut++;
+        return -1.0;
+    }
+    taps_used++;
+    if textureDimensions(shadow_atlas).x <= 1u { return 1.0; }
+    let eye = cameras[0].position_near.xyz;
+    let face = shadow_map_face(light, p, eye, g.csm_splits);
+    if face >= arrayLength(&shadow_matrices) { return 1.0; }
+    let q = shadow_map_query_point(light, face, p, 1.5, 0.02);
+    let proj = shadow_project(shadow_matrices[face].mat, q);
+    if !proj.valid { return 1.0; }
+    return shadow_map_lit(shadow_atlas, static_shadow_atlas, shadow_samp, proj.uv, face, proj.depth);
+}
+
+// The tileable noise a wispy volume and the sun's flutter read.
+fn noise_at(q: vec3<f32>) -> vec2<f32> {
+    return textureSampleLevel(noise, noise_samp, q, 0.0).rg;
+}
+
+// A volume's local coordinates of frame point `p`: its unit shape is [-1, 1]^3
+// (a box) or the unit ball (a sphere or ellipsoid).
+fn volume_local(v: VolumeRow, p: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        dot(v.inv0.xyz, p) + v.inv0.w,
+        dot(v.inv1.xyz, p) + v.inv1.w,
+        dot(v.inv2.xyz, p) + v.inv2.w,
+    );
+}
+
+// 0 outside .. 1 inside, fading over the edge falloff (a fraction of the half extent).
+fn volume_shape(v: VolumeRow, u: vec3<f32>) -> f32 {
+    var d = length(u);
+    if v.shape == SHAPE_BOX { d = max(abs(u.x), max(abs(u.y), abs(u.z))); }
+    if d >= 1.0 { return 0.0; }
+    let edge = v.tint.w;
+    if edge <= 0.0 { return 1.0; }
+    return smoothstep(0.0, edge, 1.0 - d);
+}
+
+// The wisp multiplier at metres `m` from the volume's centre, along its axes
+// (`helio_pass_ray_fog::reference::wisp_density` is the same function).
+fn wisp_density(v: VolumeRow, m: vec3<f32>, wind: vec3<f32>) -> f32 {
+    let scale = max(v.wisp.x, 0.01);
+    let drift = (v.drift.xyz + wind * v.drift.w) * (g.time * v.wisp.y / scale);
+    // The tile spans four features (the base octave), so `scale` is about one wisp's size.
+    let q = (m / scale + drift) * 0.25;
+    let warp = noise_at(q * 0.5 + vec3<f32>(0.37, 0.11, 0.73)).g - 0.5;
+    let n = noise_at(q + warp * v.wisp.w * 0.25).r;
+    let k = clamp((n - 0.5) * v.wisp.z + 0.5, 0.0, 1.0);
+    // The detail: a second, finer octave's share.
+    let fine = noise_at(q * 2.1 + warp * v.wisp.w * 0.125 + vec3<f32>(0.5, 0.2, 0.9)).r;
+    let shaped = mix(k, clamp((fine - 0.5) * v.wisp.z + 0.5, 0.0, 1.0), clamp(v.extent.w, 0.0, 1.0));
+    return shaped * shaped * (3.0 - 2.0 * shaped);
+}
+
+// The ray's interval inside a volume's shape, clipped to [t_min, t_max]; x > y: none.
+fn volume_interval(v: VolumeRow, o: vec3<f32>, d: vec3<f32>, t_min: f32, t_max: f32) -> vec2<f32> {
+    let a = vec3<f32>(dot(v.inv0.xyz, d), dot(v.inv1.xyz, d), dot(v.inv2.xyz, d));
+    let b = volume_local(v, o);
+    var lo = t_min;
+    var hi = t_max;
+    if v.shape == SHAPE_BOX {
+        for (var i = 0u; i < 3u; i++) {
+            if abs(a[i]) < 1e-9 {
+                if abs(b[i]) >= 1.0 { return vec2<f32>(1.0, 0.0); }
+            } else {
+                let t1 = (-1.0 - b[i]) / a[i];
+                let t2 = (1.0 - b[i]) / a[i];
+                lo = max(lo, min(t1, t2));
+                hi = min(hi, max(t1, t2));
+            }
+        }
+    } else {
+        let qa = dot(a, a);
+        let qb = dot(a, b);
+        let qc = dot(b, b) - 1.0;
+        let disc = qb * qb - qa * qc;
+        if disc < 0.0 || qa < 1e-18 { return vec2<f32>(1.0, 0.0); }
+        let s = sqrt(disc);
+        lo = max(lo, (-qb - s) / qa);
+        hi = min(hi, (-qb + s) / qa);
+    }
+    return vec2<f32>(lo, hi);
+}
+
+// One light's scattering at sample `p`: `weight` is sigma times the step's length.
+fn add_light(light: GpuLight, p: vec3<f32>, weight: f32, aniso: f32, gain: vec3<f32>, flutter: bool) {
+    let arrival = light_arrival(light, p);
+    if max(arrival.radiance.x, max(arrival.radiance.y, arrival.radiance.z)) <= 0.0 { return; }
+    var visibility = light_visibility(light, p);
+    if visibility < 0.0 { return; }
+    if flutter && g.flutter > 0.0 {
+        // Leaves move: a slow noise dims the light by up to `flutter`.
+        let f = noise_at(p * 0.043 + vec3<f32>(g.time * 0.021, 0.0, g.time * 0.017)).r;
+        visibility *= 1.0 - g.flutter * f;
+    }
+    let phase = helio_hg_phase(dot(pixel_dir, arrival.L), aniso);
+    let contribution = arrival.radiance * (gain * (weight * phase * visibility));
+    acc_scatter += contribution;
+    let lum = luminance(contribution);
+    acc_weight += lum;
+    acc_weighted_t += lum * dot(p - pixel_origin, pixel_dir);
+}
+
+struct Medium {
+    // 0 the view's global row, 1 a volume.
+    kind: u32,
+    index: u32,
+    density: f32,
+    anisotropy: f32,
+    gain: vec3<f32>,
+    use_sun: bool,
+    use_local: bool,
+    shaft_cap: f32,
+    wind: vec3<f32>,
+}
+
+// Integrates the medium over [t0, t1] with `n` steps (at most MAX_STEPS).
+fn integrate(med: Medium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
+    let len = t1 - t0;
+    if len <= 0.0 { return; }
+    let n = clamp(n_steps, 1u, MAX_STEPS);
+    let cap_scale = med.shaft_cap / HELIO_PI;
+    var vol: VolumeRow;
+    var is_vol = med.kind == 1u;
+    var lights_n = 0u;
+    var eq_light = NONE;
+    var eq_h = 1.0;
+    var eq_tc = 0.0;
+    var eq_a = 0.0;
+    var eq_b = 0.0;
+    if is_vol {
+        vol = volume_rows[med.index];
+        if med.use_local {
+            lights_n = min(resolved.vol_light_count[med.index], MAX_VOLUME_LIGHTS);
+        }
+    }
+    // The cap's reference: what a white diffuse surface receives from each light.
+    var cap = vec3<f32>(0.0);
+    if med.use_sun {
+        for (var s = 0u; s < MAX_SUNS; s++) {
+            if s >= resolved.sun_count { break; }
+            let l = lights[sun_slot(s)];
+            cap += l.color_intensity.xyz * (l.color_intensity.w * cap_scale);
+        }
+    }
+    var best_h = 1e30;
+    for (var k = 0u; k < MAX_VOLUME_LIGHTS; k++) {
+        if k >= lights_n { break; }
+        let li = resolved.vol_lights[med.index * MAX_VOLUME_LIGHTS + k];
+        let l = lights[li];
+        cap += l.color_intensity.xyz * (l.color_intensity.w * cap_scale);
+        // Equiangular sampling around the light the ray passes nearest.
+        let to_light = l.position_range.xyz - pixel_origin;
+        let tc = dot(to_light, pixel_dir);
+        let h = max(length(to_light - pixel_dir * tc), MIN_LIGHT_DISTANCE);
+        if h < best_h {
+            best_h = h;
+            eq_light = li;
+            eq_h = h;
+            eq_tc = tc;
+        }
+    }
+    // Media take the largest reference, never the sum: two volumes do not double the knee.
+    acc_cap = max(acc_cap, cap);
+    if eq_light != NONE {
+        eq_a = atan((t0 - eq_tc) / eq_h);
+        eq_b = atan((t1 - eq_tc) / eq_h);
+        if eq_b - eq_a < 1e-5 { eq_light = NONE; }
+    }
+    for (var i = 0u; i < MAX_STEPS; i++) {
+        if i >= n { break; }
+        let u = (f32(i) + offset) / f32(n);
+        var t = t0 + u * len;
+        var w = len / f32(n);
+        if eq_light != NONE {
+            let theta = mix(eq_a, eq_b, u);
+            t = clamp(eq_tc + eq_h * tan(theta), t0, t1);
+            let dx = t - eq_tc;
+            w = (eq_b - eq_a) * (eq_h * eq_h + dx * dx) / (eq_h * f32(n));
+        }
+        let p = pixel_origin + pixel_dir * t;
+        var sigma = med.density;
+        if is_vol {
+            let u_local = volume_local(vol, p);
+            sigma *= volume_shape(vol, u_local);
+            if sigma > 0.0 && vol.mode == MODE_WISPY {
+                sigma *= wisp_density(vol, u_local * vol.extent.xyz, med.wind);
+            }
+        } else {
+            let row = global_rows[med.index];
+            let height = p.y + (g.origin_hi.y + g.origin_lo.y);
+            sigma *= exp(-max(height - row.height, 0.0) * row.height_falloff);
+        }
+        if sigma <= 0.0 { continue; }
+        let weight = sigma * w;
+        if med.use_sun {
+            for (var s = 0u; s < MAX_SUNS; s++) {
+                if s >= resolved.sun_count { break; }
+                add_light(lights[sun_slot(s)], p, weight, med.anisotropy, med.gain, true);
+            }
+        }
+        for (var k = 0u; k < MAX_VOLUME_LIGHTS; k++) {
+            if k >= lights_n { break; }
+            add_light(lights[resolved.vol_lights[med.index * MAX_VOLUME_LIGHTS + k]], p, weight, med.anisotropy, med.gain, false);
+        }
+    }
+}
+
+// The soft knee: S_out = cap * (1 - exp(-S / cap)) per channel, so the sum of
+// what the light supplies cannot burn the picture however dense the medium.
+fn soft_cap(s: vec3<f32>, cap: vec3<f32>) -> vec3<f32> {
+    let c = max(cap, vec3<f32>(1e-6));
+    return c * (vec3<f32>(1.0) - exp(-max(s, vec3<f32>(0.0)) / c));
+}
+
+fn finite_clamp3(v: vec3<f32>) -> vec3<f32> {
+    let ok = (v == v) & (abs(v) < vec3<f32>(60000.0));
+    return select(vec3<f32>(0.0), v, ok);
+}
+
+var<workgroup> wg_pixels: atomic<u32>;
+var<workgroup> wg_taps: atomic<u32>;
+var<workgroup> wg_cut: atomic<u32>;
+var<workgroup> wg_cap_hits: atomic<u32>;
+
+@compute @workgroup_size(8, 8)
+fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    if lid == 0u {
+        atomicStore(&wg_pixels, 0u);
+        atomicStore(&wg_taps, 0u);
+        atomicStore(&wg_cut, 0u);
+        atomicStore(&wg_cap_hits, 0u);
+    }
+    workgroupBarrier();
+    let inside = all(gid.xy < g.low_size);
+    if inside {
+        taps_used = 0u;
+        taps_cut = 0u;
+        acc_scatter = vec3<f32>(0.0);
+        acc_cap = vec3<f32>(0.0);
+        acc_weighted_t = 0.0;
+        acc_weight = 0.0;
+        march_pixel(gid.xy);
+    }
+    workgroupBarrier();
+    if lid == 0u {
+        atomicAdd(&stats[g.stat_slots.x], atomicLoad(&wg_pixels));
+        atomicAdd(&stats[g.stat_slots.y], atomicLoad(&wg_taps));
+        atomicAdd(&stats[g.stat_slots.z], atomicLoad(&wg_cut));
+        atomicAdd(&stats[g.stat_slots.w], atomicLoad(&wg_cap_hits));
+    }
+}
+
+fn march_pixel(px: vec2<u32>) {
+    let uv = (vec2<f32>(px) + 0.5) / vec2<f32>(g.low_size);
+    let full = vec2<u32>(min(uv * vec2<f32>(g.full_size), vec2<f32>(g.full_size) - 1.0));
+    let raw_depth = textureLoad(scene_depth, vec2<i32>(full), 0);
+    let sky = helio_is_sky(raw_depth);
+    let eye = cameras[0].position_near.xyz;
+    // The grid is unjittered: the ray goes through the pixel centre, as the froxel fog's.
+    let ndc = helio_uv_to_ndc(uv) + cameras[0].jitter_frame.xy;
+    let far_point = cameras[0].view_proj_inv * vec4<f32>(ndc, 0.0, 1.0);
+    let dir = normalize(far_point.xyz - far_point.w * eye);
+    pixel_origin = eye;
+    pixel_dir = dir;
+    let view_depth = helio_view_depth(cameras[0].proj, raw_depth);
+    var t_surface = 1e30;
+    if !sky {
+        let world = helio_world_from_depth(cameras[0].view_proj_inv, (vec2<f32>(full) + 0.5) / vec2<f32>(g.full_size), raw_depth);
+        t_surface = length(world - eye);
+    }
+    let jitter = pixel_noise(px);
+
+    var global_row = resolved.global_row;
+    var wind = vec3<f32>(g.wind_x, 0.0, g.wind_z);
+    var shaft_cap = DEFAULT_SHAFT_CAP;
+    var base_steps = clamp(g.steps, 4u, MAX_STEPS);
+    var volumes_here = 0u;
+
+    if global_row != NONE && arrayLength(&global_rows) > global_row {
+        let row = global_rows[global_row];
+        shaft_cap = row.tint.w;
+        base_steps = clamp(select(g.steps, row.steps, row.steps != 0u), 4u, MAX_STEPS);
+        var med: Medium;
+        med.kind = 0u;
+        med.index = global_row;
+        med.density = row.density;
+        med.anisotropy = clamp(row.anisotropy, -0.95, 0.95);
+        med.gain = row.tint.xyz * row.intensity;
+        med.use_sun = true;
+        med.use_local = false;
+        med.shaft_cap = shaft_cap;
+        med.wind = wind;
+        let t1 = min(t_surface, row.max_distance);
+        integrate(med, NEAR_METRES, t1, base_steps, jitter);
+    }
+
+    // Volumes the ray crosses, at most MAX_PIXEL_VOLUMES of them (the nearest in row order).
+    var listed = 0u;
+    var idx: array<u32, 8>;
+    var lo: array<f32, 8>;
+    var hi: array<f32, 8>;
+    let rows = min(arrayLength(&volume_rows), MAX_VOLUMES);
+    for (var v = 0u; v < MAX_VOLUMES; v++) {
+        if v >= rows { break; }
+        let row = volume_rows[v];
+        if row.enabled == 0u { continue; }
+        let reach = min(t_surface, select(row.max_distance, 1e30, row.max_distance <= 0.0));
+        let span = volume_interval(row, eye, dir, NEAR_METRES, reach);
+        if span.x < span.y {
+            if listed < MAX_PIXEL_VOLUMES {
+                idx[listed] = v;
+                lo[listed] = span.x;
+                hi[listed] = span.y;
+                listed++;
+            }
+        }
+    }
+    let vol_steps = clamp(base_steps / 2u, 6u, 16u);
+    for (var j = 0u; j < MAX_PIXEL_VOLUMES; j++) {
+        if j >= listed { break; }
+        let row = volume_rows[idx[j]];
+        var med: Medium;
+        med.kind = 1u;
+        med.index = idx[j];
+        med.density = row.density;
+        med.anisotropy = clamp(row.anisotropy, -0.95, 0.95);
+        med.gain = row.tint.xyz * row.intensity;
+        med.use_sun = row.lights != LIGHTS_LOCAL_ONLY;
+        med.use_local = row.lights != LIGHTS_SUN_ONLY && g.local_lights != 0u;
+        med.shaft_cap = shaft_cap;
+        med.wind = wind;
+        integrate(med, lo[j], hi[j], vol_steps, fract(jitter + 0.37 * f32(j + 1u)));
+        volumes_here++;
+    }
+
+    // The soft knee, relative to the lights that took part.
+    let raw = finite_clamp3(acc_scatter);
+    let capped = soft_cap(raw, acc_cap);
+    let knee = max(raw.x / max(acc_cap.x, 1e-6), max(raw.y / max(acc_cap.y, 1e-6), raw.z / max(acc_cap.z, 1e-6)));
+    var mean_t = min(t_surface, 1e4);
+    if acc_weight > 1e-12 { mean_t = acc_weighted_t / acc_weight; }
+    textureStore(out_scatter, vec2<i32>(px), vec4<f32>(capped, mean_t));
+    // info: taps used over the budget, the knee's share, the volumes here over the list, the provider.
+    textureStore(out_info, vec2<i32>(px), vec4<f32>(
+        f32(taps_used) / f32(TAP_BUDGET),
+        knee,
+        f32(volumes_here) / f32(MAX_PIXEL_VOLUMES),
+        select(0.0, 1.0, textureDimensions(shadow_atlas).x > 1u),
+    ));
+    textureStore(out_depth, vec2<i32>(px), vec4<f32>(select(view_depth, 1e30, sky), 0.0, 0.0, 0.0));
+    atomicAdd(&wg_pixels, 1u);
+    atomicAdd(&wg_taps, taps_used);
+    atomicAdd(&wg_cut, taps_cut);
+    if knee >= 1.0 { atomicAdd(&wg_cap_hits, 1u); }
+}

@@ -23,6 +23,7 @@ pulsar_plugins = { workspace = true }
 # The plugin's crates.
 fog_component = { workspace = true }
 helio-pass-volumetric-fog = { workspace = true }
+helio-pass-ray-fog = { workspace = true }
 # The renderer config the fog's settings go into, and their registration.
 helio = { workspace = true }
 pulsar_settings = { workspace = true }
@@ -40,6 +41,7 @@ glam = { workspace = true }
 helio = { workspace = true }
 helio-core = { workspace = true }
 helio-pass-volumetric-fog = { workspace = true }
+helio-pass-ray-fog = { workspace = true }
 helio-scene-join = { workspace = true }
 pulsar_scenedb = { workspace = true }
 bytemuck = { workspace = true }

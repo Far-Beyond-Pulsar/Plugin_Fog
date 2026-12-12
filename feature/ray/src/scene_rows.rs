@@ -1,0 +1,59 @@
+//! Ray fog's scene rows: the components' source rows placed into the rows the
+//! march reads (a row join, `helio_scene_join::RowJoin`). A global row is copied
+//! as it is, a volume's transform comes from its owner.
+
+use helio_scene_join::{placement::GATE_HIDDEN, BufferKey, Placement, RowJoin, RowJoinKeys, RowTable};
+
+/// A volume: the owner's transform becomes the frame-to-unit-shape matrix
+/// (`rows_ray_fog_volume.wgsl`).
+const VOLUME_PLACEMENT: Placement =
+    Placement::new("ray_fog_volumes", include_str!("../shaders/rows_ray_fog_volume.wgsl")).from_owner();
+
+/// `RayFogSourceRow`: the `RayFogRow` (16 words).
+pub const GLOBAL_SOURCE_ROW_BYTES: u64 = 16 * 4;
+/// `RayFogVolumeSourceRow`: local size vec4, then the `RayFogVolumeRow` (36 words) with
+/// its matrix and half extents left to the join.
+pub const VOLUME_SOURCE_ROW_BYTES: u64 = 40 * 4;
+/// The source word the global rows' `enabled` is, which gates placing it.
+const GLOBAL_ENABLED_WORD: u32 = 2;
+/// The volume source word of `enabled` (after the size vec4).
+const VOLUME_ENABLED_WORD: u32 = 4 + 12;
+
+/// Where the ray fog components' source rows live.
+#[derive(Clone, Copy, Debug)]
+pub struct RayFogRowSources {
+    pub global: BufferKey,
+    pub volumes: BufferKey,
+}
+
+/// Ray fog's row join.
+pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: RayFogRowSources) -> RowJoin {
+    RowJoin::new(
+        device,
+        "RayFogRows",
+        keys,
+        vec![
+            RowTable::new(
+                "Ray Fog Rows Global",
+                BufferKey::of(crate::RAY_FOG_GLOBAL),
+                sources.global,
+                GLOBAL_SOURCE_ROW_BYTES,
+                16,
+                GATE_HIDDEN,
+            )
+            .gated_on(GLOBAL_ENABLED_WORD)
+            .packed(crate::MAX_GLOBAL_ROWS),
+            RowTable::new(
+                "Ray Fog Rows Volumes",
+                BufferKey::of(crate::RAY_FOG_VOLUMES),
+                sources.volumes,
+                VOLUME_SOURCE_ROW_BYTES,
+                36,
+                GATE_HIDDEN,
+            )
+            .placed_by(VOLUME_PLACEMENT)
+            .gated_on(VOLUME_ENABLED_WORD)
+            .packed(crate::MAX_VOLUMES),
+        ],
+    )
+}

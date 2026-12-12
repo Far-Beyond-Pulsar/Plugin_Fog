@@ -92,6 +92,16 @@ pub fn new_scene_db_with_gpu_mirror_and(
         4096,
         device,
     );
+    helio_pass_ray_fog::host_rows::RayFogComponent::register_gpu_columns_growable(
+        &mut gpu_store,
+        64,
+        device,
+    );
+    helio_pass_ray_fog::host_rows::RayFogVolumeComponent::register_gpu_columns_growable(
+        &mut gpu_store,
+        64,
+        device,
+    );
     register_extra(&mut gpu_store);
     let gpu_store = Arc::new(gpu_store);
     let mirror = pulsar_scenedb::gpu::GpuMirrorHandle::new(gpu_store, queue.clone());
@@ -491,7 +501,8 @@ pub fn capture_png(
         renderer.render(camera, &view).expect("probe frame");
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     }
-    let row = width * 4;
+    // Rows in the copy are padded to the API's alignment.
+    let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Probe readback"),
         size: u64::from(row * height),
@@ -520,7 +531,11 @@ pub fn capture_png(
         .slice(..)
         .map_async(wgpu::MapMode::Read, |r| r.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let pixels = readback.slice(..).get_mapped_range().unwrap().to_vec();
+    let padded = readback.slice(..).get_mapped_range().unwrap().to_vec();
+    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height as usize {
+        pixels.extend_from_slice(&padded[y * row as usize..y * row as usize + (width * 4) as usize]);
+    }
     image::save_buffer(path, &pixels, width, height, image::ColorType::Rgba8).unwrap();
     pixels
         .chunks_exact(4)
@@ -537,6 +552,7 @@ pub fn features() -> helio_feature_api::FeatureSet {
     helio_feature_api::FeatureSet::new()
         .with(helio_pass_volumetric_fog::FogFeature)
         .with(helio_pass_post_volumes::PostVolumesFeature)
+        .with(helio_pass_ray_fog::RayFogFeature)
         // The lighting plugins' (Helio's presets list neither).
         .with(helio_pass_sky::SkyFeature)
         .with(helio_pass_gi::GiFeature)
