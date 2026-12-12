@@ -18,9 +18,11 @@
 
 pub mod component;
 pub mod ground;
+pub mod ray_fog;
 pub use ground::{haze_for_air, haze_on_ground};
 
 pub use component::*;
+pub use ray_fog::{RayFogComponent, RayFogLights, RayFogShape, RayFogVolumeComponent};
 
 use pulsar_scenedb::gpu::{GpuMirrorHandle, SceneGpuStore};
 use pulsar_scenedb_derive::SceneStore;
@@ -157,7 +159,9 @@ pub fn derivation(
 
 /// Fog's feature: the volumetric medium and its composite.
 pub fn render_features() -> helio_feature_api::FeatureSet {
-    helio_feature_api::FeatureSet::new().with(helio_pass_volumetric_fog::FogFeature)
+    helio_feature_api::FeatureSet::new()
+        .with(helio_pass_volumetric_fog::FogFeature)
+        .with(helio_pass_ray_fog::RayFogFeature)
 }
 
 #[cfg(test)]

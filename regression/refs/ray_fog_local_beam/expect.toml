@@ -1,0 +1,66 @@
+# The render regression suite's stored values for this case (`render_regress bless`).
+# tolerance = max(3 x noise, the value's resolution); noise = the largest
+# leave-one-out deviation over the bless runs; `report` values are this machine's only.
+case = "ray_fog_local_beam"
+build = "Build: Pulsar-Native eddac3b35 +changes; plugins/vendor/fog da6702b +changes"
+runs = 3
+
+[[value]]
+name = "scatter_max"
+check = "near"
+reference = 128.75
+noise = 0.0
+tolerance = 2.575
+runs = [
+    128.75,
+    128.75,
+    128.75,
+]
+
+[[value]]
+name = "nonfinite"
+check = "near"
+reference = 0.0
+noise = 0.0
+tolerance = 0.0
+runs = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[[value]]
+name = "beam.mad"
+check = "below"
+reference = 0.0
+noise = 0.0
+tolerance = 0.000980392156862745
+runs = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[[value]]
+name = "beam.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.0
+tolerance = 0.002
+runs = [
+    1.0,
+    1.0,
+    1.0,
+]
+
+[[value]]
+name = "beam.tile_max"
+check = "below"
+reference = 0.0
+noise = 0.0
+tolerance = 0.00392156862745098
+runs = [
+    0.0,
+    0.0,
+    0.0,
+]

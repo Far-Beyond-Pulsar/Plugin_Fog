@@ -1,0 +1,31 @@
+[package]
+name = "helio-pass-ray-fog"
+version = "0.1.0"
+edition = "2021"
+description = "Helio render feature: ray fog, a medium seen only where light crosses it (global and local volumes)"
+license = "MPL-2.0"
+
+[features]
+default = ["gpu"]
+gpu = []
+# The rows as SceneDB components for standalone hosts (examples, tests); engines
+# derive the rows from their own components.
+host-rows = ["dep:helio-components", "dep:pulsar_scenedb_derive"]
+
+[dependencies]
+helio-light-api = { workspace = true }
+helio-components = { workspace = true, optional = true }
+pulsar_scenedb_derive = { workspace = true, optional = true }
+helio-scene-join = { workspace = true }
+helio-frame-api = { workspace = true }
+helio-feature-api = { workspace = true }
+helio-settings = { workspace = true }
+helio-core = { workspace = true }
+pulsar_reflection = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true, features = ["derive"] }
+pulsar_scenedb = { workspace = true }
+glam = { workspace = true }
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }

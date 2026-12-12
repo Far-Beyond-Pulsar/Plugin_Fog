@@ -1,0 +1,18 @@
+# The render regression suite's stored values for this case (`render_regress bless`).
+# tolerance = max(3 x noise, the value's resolution); noise = the largest
+# leave-one-out deviation over the bless runs; `report` values are this machine's only.
+case = "ray_fog_zero_density"
+build = "Build: Pulsar-Native eddac3b35 +changes; plugins/vendor/fog da6702b +changes"
+runs = 3
+
+[[value]]
+name = "scatter_mean"
+check = "near"
+reference = 0.0
+noise = 0.0
+tolerance = 0.0
+runs = [
+    0.0,
+    0.0,
+    0.0,
+]

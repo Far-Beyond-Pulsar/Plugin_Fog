@@ -1,0 +1,49 @@
+//! Ray fog as a feature: one node at the frame's media slot, after the fog
+//! composite, present only while the setting is on. With it off the graph has no
+//! ray fog pass and the frame is what it was before the feature existed.
+
+use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
+use helio_frame_api::{color, FrameNode, Slot};
+
+use crate::{RayFogPass, RayFogSettings, RAY_FOGGED_HDR};
+
+/// Ray fog ([`crate`]).
+pub struct RayFogFeature;
+
+/// Where in the media slot ray fog sits: after the froxel fog's composite (10).
+pub const RAY_FOG_ORDER: i32 = 20;
+
+impl Feature for RayFogFeature {
+    fn id(&self) -> &'static str {
+        "helio.ray_fog"
+    }
+
+    fn register(&self, registrar: &mut FeatureRegistrar<'_>) {
+        registrar.swappable::<RayFogPass>();
+        registrar.consumes(helio_light_api::SCENE_LIGHTS);
+        registrar.consumes(crate::RAY_FOG_GLOBAL_ROWS);
+        registrar.consumes(crate::RAY_FOG_VOLUME_ROWS);
+        registrar.node(
+            pass_node(
+                "ray_fog",
+                "Fog: Ray Fog",
+                "Passes: Post",
+                "Adds the light that crosses a fog nothing else sees: shafts and beams, with no extinction.",
+                |build| {
+                    let settings = build.env.setting::<RayFogSettings>().copied().unwrap_or_default();
+                    if !settings.enabled {
+                        return Ok(());
+                    }
+                    let input = color::current(build.env);
+                    let alias = color::alias(build.env);
+                    let pass = RayFogPass::new(build.env.device, build.env.scene_format(), settings)
+                        .with_color_input(input, alias);
+                    build.graph.add_pass(Box::new(pass));
+                    color::advance_aliasing(build.env, RAY_FOGGED_HDR, input);
+                    Ok(())
+                },
+            )
+            .in_slot(Slot::Media, RAY_FOG_ORDER),
+        );
+    }
+}
