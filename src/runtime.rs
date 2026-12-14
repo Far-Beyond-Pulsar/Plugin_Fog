@@ -4,14 +4,18 @@
 use engine_backend::scene::SceneRowsRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use engine_backend::subsystems::render::RenderFeatureRegistration;
-use fog_component::{GlobalFogComponent, LocalFogVolumeComponent};
+use fog_component::{GlobalFogComponent, LocalFogVolumeComponent, RayFogComponent, RayFogVolumeComponent};
 
 /// The volumetric fog settings from the project's `fog` settings.
 fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
     use engine_backend::subsystems::render::helio_renderer::project_settings;
-    config.with_feature(helio_pass_volumetric_fog::FogSettings::from_settings(
-        &project_settings::resolved(&helio_pass_volumetric_fog::FOG),
-    ))
+    config
+        .with_feature(helio_pass_volumetric_fog::FogSettings::from_settings(
+            &project_settings::resolved(&helio_pass_volumetric_fog::FOG),
+        ))
+        .with_feature(helio_pass_ray_fog::RayFogSettings::from_settings(
+            &project_settings::resolved(&helio_pass_ray_fog::RAY_FOG),
+        ))
 }
 
 /// Everything the plugin registers for a game (and the editor).
@@ -20,7 +24,9 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     p.components()
         .class::<GlobalFogComponent>(ClassSpec::default())
-        .class::<LocalFogVolumeComponent>(ClassSpec::default());
+        .class::<LocalFogVolumeComponent>(ClassSpec::default())
+        .class::<RayFogComponent>(ClassSpec::default())
+        .class::<RayFogVolumeComponent>(ClassSpec::default());
 
     // ── Rendering ───────────────────────────────────────────────────────────
 
@@ -31,6 +37,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "fog.rows",
         register_columns: fog_component::register_columns,
         derivation: Some(fog_component::derivation),
+    });
+
+    // Ray fog's source rows and the join that places a volume at its owner.
+    p.add(SceneRowsRegistration {
+        origin: p.origin(),
+        name: "fog.ray_rows",
+        register_columns: fog_component::ray_fog::register_columns,
+        derivation: Some(fog_component::ray_fog::derivation),
     });
 
     // The volumetric medium and its composite, configured from the project's
@@ -48,6 +62,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             group: &helio_pass_volumetric_fog::FOG,
         },
     );
+
+    // The project's `ray_fog` settings group.
+    p.add(
+        pulsar_settings::project::rendering::SettingsGroupRegistration {
+            origin: p.origin(),
+            group: &helio_pass_ray_fog::RAY_FOG,
+        },
+    );
 }
 
 #[cfg(test)]
@@ -57,7 +79,7 @@ mod tests {
         let features =
             engine_backend::subsystems::render::helio_renderer::render_features::plugin_features();
         assert!(
-            features.ids().contains(&"helio.fog"),
+            features.ids().contains(&"helio.fog") && features.ids().contains(&"helio.ray_fog"),
             "features: {:?}",
             features.ids()
         );

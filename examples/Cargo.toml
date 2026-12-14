@@ -13,6 +13,10 @@ gpu = []
 name = "volumetric_fog_demo"
 path = "volumetric_fog_demo.rs"
 
+[[bin]]
+name = "ray_fog_probe"
+path = "ray_fog_probe.rs"
+
 [dependencies]
 helio-light-host = { workspace = true }
 helio-light-api = { workspace = true }
@@ -31,6 +35,7 @@ helio-pass-object-batch = { workspace = true }
 helio-pass-post-volumes = { workspace = true, features = ["host-rows"] }
 helio-pass-shadow-matrix = { workspace = true }
 helio-pass-volumetric-fog = { workspace = true, features = ["host-rows"] }
+helio-pass-ray-fog = { workspace = true, features = ["host-rows"] }
 helio-pass-gi = { workspace = true }
 helio-pass-sky = { workspace = true, features = ["host-rows"] }
 helio-presets = { workspace = true }

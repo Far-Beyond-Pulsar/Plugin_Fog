@@ -33,3 +33,27 @@ pub fn add_local_fog_volume(state: &mut LevelEditorState) -> CommandResult {
         )],
     )
 }
+
+/// The mixer's ray fog: light-only fog (sun shafts) filling the world.
+pub fn add_ray_fog(state: &mut LevelEditorState) -> CommandResult {
+    add_object(
+        state,
+        "Ray Fog",
+        ObjectType::Empty,
+        Transform::default(),
+        vec![TypedComponent::new(fog_component::RayFogComponent::default())],
+    )
+}
+
+/// The mixer's ray fog volume: light-only fog (beams, smoke) in its owner's box.
+pub fn add_ray_fog_volume(state: &mut LevelEditorState) -> CommandResult {
+    add_object(
+        state,
+        "Ray Fog Volume",
+        ObjectType::Empty,
+        Transform::default(),
+        vec![TypedComponent::new(
+            fog_component::RayFogVolumeComponent::default(),
+        )],
+    )
+}

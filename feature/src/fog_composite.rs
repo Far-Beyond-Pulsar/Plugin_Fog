@@ -247,6 +247,17 @@ impl FogCompositePass {
 }
 
 impl RenderPass for FogCompositePass {
+    fn declare_frame_demands(
+        &mut self,
+        _ctx: &helio_core::PrepareContext,
+        demands: &mut helio_core::FrameDemands,
+    ) {
+        // The fog lights its media through the shadow maps.
+        if !self.fog_quiet {
+            demands.demand(helio_light_api::SUN_SHADOW_MAPS);
+        }
+    }
+
     fn name(&self) -> &'static str {
         "FogComposite"
     }

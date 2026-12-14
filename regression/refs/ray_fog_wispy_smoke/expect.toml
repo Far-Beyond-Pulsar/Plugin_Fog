@@ -1,0 +1,54 @@
+# The render regression suite's stored values for this case (`render_regress bless`).
+# tolerance = max(3 x noise, the value's resolution); noise = the largest
+# leave-one-out deviation over the bless runs; `report` values are this machine's only.
+case = "ray_fog_wispy_smoke"
+build = "Build: Pulsar-Native eddac3b35 +changes; plugins/vendor/fog da6702b +changes"
+runs = 3
+
+[[value]]
+name = "scatter_mean"
+check = "near"
+reference = 0.20153999999999997
+noise = 0.000000000000000027755575615628914
+tolerance = 0.004030799999999999
+runs = [
+    0.20154,
+    0.20154,
+    0.20154,
+]
+
+[[value]]
+name = "wispy.mad"
+check = "below"
+reference = 0.0
+noise = 0.0
+tolerance = 0.000980392156862745
+runs = [
+    0.0,
+    0.0,
+    0.0,
+]
+
+[[value]]
+name = "wispy.lum_ratio"
+check = "near"
+reference = 1.0
+noise = 0.0
+tolerance = 0.002
+runs = [
+    1.0,
+    1.0,
+    1.0,
+]
+
+[[value]]
+name = "wispy.tile_max"
+check = "below"
+reference = 0.0
+noise = 0.0
+tolerance = 0.00392156862745098
+runs = [
+    0.0,
+    0.0,
+    0.0,
+]

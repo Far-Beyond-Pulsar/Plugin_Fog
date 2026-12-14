@@ -1,0 +1,223 @@
+use glam::{Quat, Vec3};
+
+use crate::reference::*;
+use crate::*;
+
+/// `const NAME: u32 = N;` in a shader's source.
+fn shader_const(source: &str, name: &str) -> u32 {
+    let needle = format!("const {name}: u32 = ");
+    let at = source.find(&needle).unwrap_or_else(|| panic!("`{name}` is not declared")) + needle.len();
+    let end = source[at..].find(';').unwrap();
+    source[at..at + end].trim_end_matches('u').parse().unwrap()
+}
+
+#[test]
+fn the_shader_bounds_are_the_crates() {
+    for (name, value) in [
+        ("MAX_GLOBAL_ROWS", MAX_GLOBAL_ROWS),
+        ("MAX_VOLUMES", MAX_VOLUMES),
+        ("MAX_PIXEL_VOLUMES", MAX_PIXEL_VOLUMES),
+        ("MAX_VOLUME_LIGHTS", MAX_VOLUME_LIGHTS),
+        ("MAX_SUNS", MAX_SUNS),
+        ("MAX_LIGHT_SCAN", MAX_LIGHT_SCAN),
+        ("MAX_STEPS", MAX_STEPS),
+        ("TAP_BUDGET", TAP_BUDGET),
+    ] {
+        assert_eq!(shader_const(MARCH_SHADER, name), value, "{name}");
+    }
+    assert_eq!(shader_const(MARCH_SHADER, "LIGHTS_ALL"), lights::ALL);
+    assert_eq!(shader_const(MARCH_SHADER, "LIGHTS_SUN_ONLY"), lights::SUN_ONLY);
+    assert_eq!(shader_const(MARCH_SHADER, "LIGHTS_LOCAL_ONLY"), lights::LOCAL_ONLY);
+    assert_eq!(shader_const(MARCH_SHADER, "MODE_WISPY"), mode::WISPY);
+    assert_eq!(shader_const(MARCH_SHADER, "SHAPE_BOX"), shape::BOX);
+}
+
+/// No loop in a ray fog shader is bounded by anything but a constant: every `for`
+/// condition compares against an upper-case constant, or is the fixed 3x3 and
+/// three-axis loops.
+#[test]
+fn every_loop_is_bounded_by_a_constant() {
+    for (label, source) in [("march", MARCH_SHADER), ("temporal", TEMPORAL_SHADER), ("composite", COMPOSITE_SHADER)] {
+        for line in source.lines().filter(|l| l.trim_start().starts_with("for (")) {
+            let bound = line.split(';').nth(1).unwrap_or("");
+            let constant = bound.split_whitespace().last().unwrap_or("");
+            let ok = constant.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == 'u')
+                && !constant.is_empty()
+                || constant.trim_end_matches('u').parse::<u32>().is_ok()
+                || constant == "1";
+            assert!(ok, "{label}: `{}` is bounded by `{constant}`", line.trim());
+        }
+    }
+}
+
+#[test]
+fn rows_have_the_documented_sizes() {
+    assert_eq!(std::mem::size_of::<RayFogRow>(), 16 * 4);
+    assert_eq!(std::mem::size_of::<RayFogVolumeRow>(), 36 * 4);
+    assert!(MARCH_SHADER.contains("struct GlobalRow") && MARCH_SHADER.contains("struct VolumeRow"));
+}
+
+#[test]
+fn the_phase_function_integrates_to_one() {
+    for g in [0.0_f32, 0.6, -0.4, 0.9] {
+        // Over the sphere: 2 pi * integral of phase(cos) d(cos).
+        let n = 20_000;
+        let mut sum = 0.0_f64;
+        for i in 0..n {
+            let c = -1.0 + 2.0 * (i as f32 + 0.5) / n as f32;
+            sum += f64::from(hg_phase(c, g)) * 2.0 / f64::from(n);
+        }
+        let total = sum * 2.0 * std::f64::consts::PI;
+        assert!((total - 1.0).abs() < 2e-3, "g {g}: {total}");
+    }
+}
+
+#[test]
+fn the_soft_cap_bounds_and_is_the_identity_for_small_values() {
+    let cap = Vec3::new(0.8, 0.5, 0.3);
+    for k in [0.001_f32, 0.01, 0.5, 5.0, 1e4, 1e30] {
+        let out = soft_cap(Vec3::splat(k), cap);
+        assert!(out.cmple(cap).all(), "{k}: {out:?}");
+        assert!(out.is_finite());
+    }
+    let small = soft_cap(Vec3::splat(1e-4), cap);
+    assert!((small.x - 1e-4).abs() < 1e-7);
+    // Monotone.
+    assert!(soft_cap(Vec3::splat(0.2), cap).x < soft_cap(Vec3::splat(0.4), cap).x);
+}
+
+#[test]
+fn equiangular_sampling_is_unbiased_and_exact_for_the_inverse_square() {
+    let (t0, t1, tc, h) = (0.5_f32, 30.0_f32, 12.0_f32, 1.5_f32);
+    // The integral of 1 / (h^2 + (t - tc)^2): an arctangent difference.
+    let exact = (((t1 - tc) / h).atan() - ((t0 - tc) / h).atan()) / h;
+    for n in [4_u32, 8, 16] {
+        let mut sum = 0.0;
+        for i in 0..n {
+            let u = (i as f32 + 0.5) / n as f32;
+            let (t, w) = equiangular(t0, t1, tc, h, u, n);
+            sum += w / (h * h + (t - tc) * (t - tc));
+        }
+        assert!((sum - exact).abs() < 1e-3 * exact, "n {n}: {sum} against {exact}");
+    }
+    // A constant integrand over the segment: its length, within a few percent at 64 steps.
+    let n = 64;
+    let mut length = 0.0;
+    for i in 0..n {
+        length += equiangular(t0, t1, tc, h, (i as f32 + 0.5) / n as f32, n).1;
+    }
+    assert!((length - (t1 - t0)).abs() < 0.05 * (t1 - t0), "{length}");
+}
+
+#[test]
+fn a_placed_box_and_ellipsoid_give_the_intervals_of_their_shapes() {
+    let half = Vec3::new(2.0, 1.0, 1.0);
+    let row = RayFogVolumeRow::placed(Vec3::new(10.0, 0.0, 0.0), Quat::IDENTITY, half);
+    // Along +x from the origin: enters at 8, leaves at 12.
+    let (lo, hi) = volume_interval(&row, Vec3::ZERO, Vec3::X, 0.05, 1e3).unwrap();
+    assert!((lo - 8.0).abs() < 1e-4 && (hi - 12.0).abs() < 1e-4, "{lo} {hi}");
+    // Rotated a quarter turn about y, the long axis points along z.
+    let turned = RayFogVolumeRow::placed(Vec3::new(10.0, 0.0, 0.0), Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), half);
+    let (lo, hi) = volume_interval(&turned, Vec3::ZERO, Vec3::X, 0.05, 1e3).unwrap();
+    assert!((lo - 9.0).abs() < 1e-3 && (hi - 11.0).abs() < 1e-3, "{lo} {hi}");
+    // A ray that misses, and a ray clipped by the surface.
+    assert!(volume_interval(&row, Vec3::new(0.0, 5.0, 0.0), Vec3::X, 0.05, 1e3).is_none());
+    let (lo, hi) = volume_interval(&row, Vec3::ZERO, Vec3::X, 0.05, 9.0).unwrap();
+    assert!((lo - 8.0).abs() < 1e-4 && (hi - 9.0).abs() < 1e-4);
+    // The ellipsoid with the same half extents: chord along x is 2 * 2.
+    let mut ball = row;
+    ball.shape = shape::ELLIPSOID;
+    let (lo, hi) = volume_interval(&ball, Vec3::ZERO, Vec3::X, 0.05, 1e3).unwrap();
+    assert!((lo - 8.0).abs() < 1e-3 && (hi - 12.0).abs() < 1e-3, "{lo} {hi}");
+    // A ray from inside starts at the near plane.
+    let (lo, _) = volume_interval(&row, Vec3::new(10.0, 0.0, 0.0), Vec3::X, 0.05, 1e3).unwrap();
+    assert!((lo - 0.05).abs() < 1e-6);
+}
+
+#[test]
+fn the_edge_falloff_fades_to_the_boundary() {
+    let mut row = RayFogVolumeRow::placed(Vec3::ZERO, Quat::IDENTITY, Vec3::splat(4.0));
+    row.tint[3] = 0.5;
+    let at = |x: f32| volume_shape(&row, volume_local(&row, Vec3::new(x, 0.0, 0.0)));
+    assert_eq!(at(0.0), 1.0);
+    assert_eq!(at(1.9), 1.0);
+    assert!(at(3.0) > 0.0 && at(3.0) < 1.0);
+    assert!(at(3.9) < at(3.0));
+    assert_eq!(at(4.0), 0.0);
+    assert_eq!(at(9.0), 0.0);
+}
+
+#[test]
+fn the_noise_tiles_and_is_centred() {
+    for i in 0..64 {
+        let a = tile_noise([i, 3, 7]);
+        assert_eq!(a, tile_noise([i + 64, 3, 7]));
+        assert_eq!(a, tile_noise([i, 3 - 64, 7 + 128]));
+    }
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for x in (0..64).step_by(3) {
+        for y in (0..64).step_by(3) {
+            for z in (0..64).step_by(3) {
+                let v = tile_noise([x, y, z]);
+                assert!((0.0..=1.0).contains(&v.x) && (0.0..=1.0).contains(&v.y));
+                sum += v.x;
+                n += 1.0;
+            }
+        }
+    }
+    let mean = sum / n;
+    assert!((mean - 0.5).abs() < 0.06, "mean {mean}");
+    // Deterministic: a known texel never moves.
+    assert_eq!(tile_noise([5, 9, 13]), tile_noise([5, 9, 13]));
+}
+
+#[test]
+fn the_wisp_shape_is_bounded_and_monotone() {
+    assert_eq!(wisp_shape(0.0, 2.0), 0.0);
+    assert_eq!(wisp_shape(1.0, 2.0), 1.0);
+    assert!((wisp_shape(0.5, 2.0) - 0.5).abs() < 1e-6);
+    assert!(wisp_shape(0.45, 2.0) < wisp_shape(0.55, 2.0));
+}
+
+#[test]
+fn the_grid_follows_the_resolution() {
+    assert_eq!(grid_size([2760, 1220], 4), [690, 305]);
+    assert_eq!(grid_size([1281, 721], 4), [321, 181]);
+    assert_eq!(grid_size([1, 1], 4), [1, 1]);
+}
+
+fn validates(source: &str, snippets: &[helio_core::shader::ShaderSnippet]) {
+    let resolved = helio_core::shader::resolve_with(source, snippets);
+    let resolved = resolved.as_ref();
+    let module = naga::front::wgsl::parse_str(resolved)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(resolved)));
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(resolved)));
+}
+
+#[test]
+fn the_shaders_validate() {
+    validates(
+        MARCH_SHADER,
+        &[
+            helio_light_api::LIGHT_LIST_SNIPPET,
+            helio_light_api::SHADOW_ATLAS_SNIPPET,
+            helio_light_api::SHADOW_LOOKUP_SNIPPET,
+            helio_light_api::SHADOW_VISIBILITY_SNIPPET,
+        ],
+    );
+    validates(TEMPORAL_SHADER, &[]);
+    validates(NOISE_SHADER, &[]);
+    validates(COMPOSITE_SHADER, &[]);
+}
+
+#[test]
+fn the_default_rows_are_off_the_picture_until_a_component_says_otherwise() {
+    // An unauthored global row is zeroed: inactive, nothing marched.
+    let zero: RayFogRow = bytemuck::Zeroable::zeroed();
+    assert_eq!(zero.active, 0);
+    let volume: RayFogVolumeRow = bytemuck::Zeroable::zeroed();
+    assert_eq!(volume.enabled, 0);
+}

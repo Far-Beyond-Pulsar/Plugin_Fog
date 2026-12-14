@@ -1,0 +1,145 @@
+# The fog plugin's render regression cases: Pulsar-Native's `tools/render_regress`
+# (`just render-regress`; Pulsar `.agents/RENDER_REGRESSION.md`) runs each as its
+# own GPU run of a fog-examples executable and measures its frames. `refs/<case>/`
+# holds the stored values (`expect.toml`: reference, noise floor, tolerance) and
+# the reduced reference images; `render_regress bless <case>` refreshes them.
+#
+# Ray fog's cases: the `ray_fog_probe` example renders a procedural canopy of plates
+# over a ground plane (leaf cut-outs stand in as plates with gaps), a sun with its
+# shadow maps and, for the local cases, a spot light inside a volume. Its wisps and
+# sun flutter are held still (the clock is the wall clock's), so a frame repeats.
+#
+# Placeholders: {out} the run's folder, {cache} the case's persistent working
+# folder, {repo} the checkout, {plugin} this plugin's folder.
+
+[[case]]
+name = "ray_fog_off_identical"
+guards = """
+Ray fog off costs nothing and changes nothing: the frame of a graph built without
+the feature and one with the feature and its setting off are the same picture
+(1 = pixel-identical). A fault is a node that stays in the graph while the setting
+is off (a pass left in, a changed colour chain)."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 600
+env = { OUT = "{out}", IDENTICAL = "1", CASE = "canopy", W = "640", H = "360", FRAMES = "20" }
+
+[[case.metric]]
+type = "log"
+id = "off_identical"
+prefix = "[stats] ray_fog_off_identical "
+
+[[case]]
+name = "ray_fog_canopy_baseline"
+guards = """
+The canopy with ray fog off: the picture the shafts are added to. Moves when the sun's
+shadow maps, the plates or the scene change, not with ray fog."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 600
+env = { OUT = "{out}", CASE = "canopy", RF = "0", W = "640", H = "360", FRAMES = "30" }
+
+[[case.metric]]
+type = "image"
+id = "canopy_off"
+frames = "f.png"
+
+[[case]]
+name = "ray_fog_canopy_shafts"
+guards = """
+Global ray fog under the sun through a canopy: the shafts (dark columns where a plate
+shadows the sun) over a dark picture, light only. Catches a lost or constant shadow
+lookup (a uniform veil), a march that stops lighting, the soft cap failing to bound
+the sum (scatter max) and a non-finite value. The shaft contrast is the picture's."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 600
+env = { OUT = "{out}", CASE = "canopy", W = "640", H = "360", FRAMES = "30" }
+
+[[case.metric]]
+type = "image"
+id = "canopy_on"
+frames = "f.png"
+
+[[case.metric]]
+type = "log"
+id = "scatter_mean"
+prefix = "[stats] ray_fog_scatter_mean "
+
+[[case.metric]]
+type = "log"
+id = "scatter_max"
+prefix = "[stats] ray_fog_scatter_max "
+
+[[case.metric]]
+type = "log"
+id = "nonfinite"
+prefix = "[stats] ray_fog_nonfinite "
+
+[[case.metric]]
+type = "log"
+id = "frame_ms"
+prefix = "[stats] ray_fog_frame_ms "
+report_only = true
+
+[[case]]
+name = "ray_fog_zero_density"
+guards = """
+A light-only fog with no density adds nothing: the scattered light's mean is exactly 0
+with the pass running (nothing is added where no medium is)."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 600
+env = { OUT = "{out}", CASE = "canopy", DENSITY = "0", W = "640", H = "360", FRAMES = "20" }
+
+[[case.metric]]
+type = "log"
+id = "scatter_mean"
+prefix = "[stats] ray_fog_scatter_mean "
+
+[[case]]
+name = "ray_fog_local_beam"
+guards = """
+A spot light's beam in a local volume (equiangular sampling around the light, the cone
+and the volume's edge): the cone over a dark picture. Catches a beam that fills the
+volume (no cone), a lost light list or a blown knee (scatter max)."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 600
+env = { OUT = "{out}", CASE = "local", W = "640", H = "360", FRAMES = "30" }
+
+[[case.metric]]
+type = "image"
+id = "beam"
+frames = "f.png"
+
+[[case.metric]]
+type = "log"
+id = "scatter_max"
+prefix = "[stats] ray_fog_scatter_max "
+
+[[case.metric]]
+type = "log"
+id = "nonfinite"
+prefix = "[stats] ray_fog_nonfinite "
+
+[[case]]
+name = "ray_fog_wispy_smoke"
+guards = """
+The same beam through wisps (a tiling noise, anchored to the volume): the cone broken
+into smoke shapes with clear gaps. Catches a noise that went flat (the picture of the
+beam case), a noise that tiles visibly or moves with the camera."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 600
+env = { OUT = "{out}", CASE = "wispy", W = "640", H = "360", FRAMES = "30" }
+
+[[case.metric]]
+type = "image"
+id = "wispy"
+frames = "f.png"
+
+[[case.metric]]
+type = "log"
+id = "scatter_mean"
+prefix = "[stats] ray_fog_scatter_mean "
