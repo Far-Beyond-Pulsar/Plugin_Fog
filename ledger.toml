@@ -178,3 +178,45 @@ disposition = "outside the engine (Phase 4): no authored source; the pass uses i
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "none: consumer not identified"
 status = "out-of-scope"
+
+# -- Ray fog GPU buffer rows (Pulsar-Native#2312 gate run) --
+
+[[buffer]]
+key = "ray_fog_global"
+producers = ["RayFogComponent"]
+consumers = ["helio-pass-ray-fog"]
+owner = "plugins/vendor/fog/component"
+disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (.agents/RAY_FOG_PLAN.md)"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "none: no named test covers the ray-fog rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "ray_fog_sources"
+producers = ["RayFogSourceRow"]
+consumers = ["fog_component"]
+owner = "plugins/vendor/fog/component"
+disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (.agents/RAY_FOG_PLAN.md)"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "none: no named test covers the ray-fog rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "ray_fog_volume_sources"
+producers = ["RayFogVolumeSourceRow"]
+consumers = ["fog_component"]
+owner = "plugins/vendor/fog/component"
+disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (.agents/RAY_FOG_PLAN.md)"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "none: no named test covers the ray-fog rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "ray_fog_volumes"
+producers = ["RayFogVolumeComponent"]
+consumers = ["helio-pass-ray-fog"]
+owner = "plugins/vendor/fog/component"
+disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (.agents/RAY_FOG_PLAN.md)"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "none: no named test covers the ray-fog rows yet"
+status = "unverified"
