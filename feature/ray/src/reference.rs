@@ -106,11 +106,9 @@ pub fn equiangular(t0: f32, t1: f32, tc: f32, h: f32, u: f32, n: u32) -> (f32, f
 
 // ── The wisps' noise ─────────────────────────────────────────────────────────
 
-/// `helio_pcg`.
+/// Delegates to the frame's canonical hash (`helio_frame_api::sampling::hash`).
 pub fn pcg(v: u32) -> u32 {
-    let s = v.wrapping_mul(747796405).wrapping_add(2891336453);
-    let w = ((s >> ((s >> 28) + 4)) ^ s).wrapping_mul(277803737);
-    (w >> 22) ^ w
+    helio_frame_api::sampling::hash(v)
 }
 
 fn lattice(c: [i32; 3], period: i32, seed: u32) -> f32 {
