@@ -49,7 +49,6 @@ const SHAPE_BOX: u32 = 0u;
 const DEFAULT_SHAFT_CAP: f32 = 0.25;
 
 struct RayFogGlobals {
-    csm_splits: vec4<f32>,
     // The frame's world origin (hi + lo): heights are world heights.
     origin_hi: vec4<f32>,
     origin_lo: vec4<f32>,
@@ -254,7 +253,7 @@ fn light_visibility(light: GpuLight, p: vec3<f32>) -> f32 {
     taps_used++;
     if textureDimensions(shadow_atlas).x <= 1u { return 1.0; }
     let eye = cameras[0].position_near.xyz;
-    let face = shadow_map_face(light, p, eye, g.csm_splits);
+    let face = shadow_map_face(light, p, eye);
     if face >= arrayLength(&shadow_matrices) { return 1.0; }
     let q = shadow_map_query_point(light, face, p, 1.5, 0.02);
     let proj = shadow_project(shadow_matrices[face].mat, q);

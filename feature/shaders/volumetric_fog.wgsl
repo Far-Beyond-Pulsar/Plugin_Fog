@@ -55,8 +55,6 @@ const FOG_MODE_HEIGHT: u32  = 1u;
 
 
 struct FogGlobals {
-    /// Globals.csm_splits — cascade boundaries for directional shadow lookup.
-    csm_splits:  vec4<f32>,
     _reserved: u32,
     frame:       u32,
     /// 0 on the first frame or after a camera cut: ignore history.
@@ -747,7 +745,7 @@ fn shadow_map_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
 
     if light.light_type == LIGHT_DIRECTIONAL {
         let dist = length(p - cameras[0].position_near.xyz);
-        let sel = shadow_csm_select(dist, fog_globals.csm_splits);
+        let sel = shadow_csm_select(dist, shadow_csm_splits(light.shadow_index));
         layer = light.shadow_index + sel.cascade_a;
     } else if light_shadow_is_cube(light) {
         layer = light.shadow_index + point_light_face(p - light.position_range.xyz);

@@ -120,7 +120,6 @@ pub fn froxel_dimensions(width: u32, height: u32, quality: u32) -> [u32; 3] {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct FogGlobals {
-    csm_splits: [f32; 4],
     _reserved: u32,
     frame: u32,
     history_valid: u32,
@@ -820,10 +819,6 @@ impl RenderPass for VolumetricFogPass {
 
     fn reads(&self) -> &'static [&'static str] {
         let mut reads = vec![
-            helio_light_api::SHADOW_ATLAS,
-            helio_light_api::STATIC_SHADOW_ATLAS,
-            helio_light_api::SHADOW_TRANSMITTANCE,
-            helio_light_api::SHADOW_MATRICES,
             helio_light_api::SUN_OCCLUSION_MAPS,
             helio_light_api::SUN_OCCLUSION_PAGES,
             helio_light_api::SUN_OCCLUSION_FRAME,
@@ -832,6 +827,13 @@ impl RenderPass for VolumetricFogPass {
             reads.extend([sun.map, sun.frame]);
         }
         helio_frame_api::static_names(&reads)
+    }
+
+    fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
+        builder.read_optional(helio_light_api::SHADOW_ATLAS);
+        builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
+        builder.read_optional(helio_light_api::SHADOW_TRANSMITTANCE);
+        builder.read_optional(helio_light_api::SHADOW_MATRICES);
     }
 
     fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
@@ -932,7 +934,6 @@ impl RenderPass for VolumetricFogPass {
 
         let origin_hi = ctx.world_origin.as_vec3();
         let globals = FogGlobals {
-            csm_splits: helio_light_api::CSM_SPLITS,
             _reserved: 0,
             frame: self.frame,
             history_valid: self.history_valid as u32,

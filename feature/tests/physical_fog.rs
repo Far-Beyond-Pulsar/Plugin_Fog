@@ -349,8 +349,8 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     let fog = buffer(&device, &[0; 64], uniform);
     // FogGlobals: the world origin (hi, lo) and noise phase zero.
     let mut global_bytes = [0u32; helio_pass_volumetric_fog::FOG_GLOBALS_BYTES / 4];
-    global_bytes[7] = 0.1f32.to_bits();
-    global_bytes[12..16].copy_from_slice(&[192, 108, 128, 1]);
+    global_bytes[3] = 0.1f32.to_bits();
+    global_bytes[8..12].copy_from_slice(&[192, 108, 128, 1]);
     let globals = buffer(&device, bytemuck::cast_slice(&global_bytes), uniform);
     let lights = buffer(&device, &[0; helio_light_api::GPU_LIGHT_BYTES], storage);
     let indices = buffer(&device, &[0; 1920], storage);
