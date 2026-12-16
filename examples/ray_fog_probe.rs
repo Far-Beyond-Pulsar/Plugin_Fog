@@ -46,13 +46,16 @@ fn build(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32), c
     config.debug_mode = env_u32("DEBUG", 0);
     let mut scene_db = new_scene_db_with_gpu_mirror(&device, &queue);
     let graph_scene_db = scene_db_handle(&scene_db);
-    let mut set = features();
-    if !feature {
-        set = helio_feature_api::FeatureSet::new()
-            .with(helio_pass_volumetric_fog::FogFeature)
-            .with(helio_pass_post_volumes::PostVolumesFeature)
-            .with(helio_pass_sky::SkyFeature)
-            .with(helio_pass_gi::GiFeature);
+    // Keep the probe focused on direct lighting and ray fog ("over a dark
+    // picture, light only"): GI's radiance-cache atomic slot allocation varies
+    // by 1 LSB across separate renderer runs, which would break
+    // `ray_fog_off_identical`'s exact pixel-equality check.
+    let mut set = helio_feature_api::FeatureSet::new()
+        .with(helio_pass_volumetric_fog::FogFeature)
+        .with(helio_pass_post_volumes::PostVolumesFeature)
+        .with(helio_pass_sky::SkyFeature);
+    if feature {
+        set = set.with(helio_pass_ray_fog::RayFogFeature);
     }
     let preset = helio_mesh_host::presets::with(helio_presets::Preset::Deferred, &set);
     let renderer = RendererBuilder::new(config.clone(), graph_scene_db)

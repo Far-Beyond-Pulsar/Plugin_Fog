@@ -2,7 +2,7 @@
 # tolerance = max(3 x noise, the value's resolution); noise = the largest
 # leave-one-out deviation over the bless runs; `report` values are this machine's only.
 case = "ray_fog_wispy_smoke"
-build = "Build: Pulsar-Native eddac3b35 +changes; plugins/vendor/fog da6702b +changes"
+build = "Build: src-r4 d9251e49c +changes; plugins/vendor/meshes d4c1856; plugins/vendor/gi 861ac2b; plugins/vendor/lights ab845be; plugins/vendor/fog 5dc36b6 +changes; plugins/vendor/lights ab845be; plugins/vendor/voxel 3326027"
 runs = 3
 
 [[value]]

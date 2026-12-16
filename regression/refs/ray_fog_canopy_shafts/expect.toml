@@ -2,31 +2,31 @@
 # tolerance = max(3 x noise, the value's resolution); noise = the largest
 # leave-one-out deviation over the bless runs; `report` values are this machine's only.
 case = "ray_fog_canopy_shafts"
-build = "Build: Pulsar-Native eddac3b35 +changes; plugins/vendor/fog da6702b +changes"
+build = "Build: src-r4 d9251e49c +changes; plugins/vendor/meshes d4c1856; plugins/vendor/gi 861ac2b; plugins/vendor/lights ab845be; plugins/vendor/fog 5dc36b6 +changes; plugins/vendor/lights ab845be; plugins/vendor/voxel 3326027"
 runs = 3
 
 [[value]]
 name = "scatter_mean"
 check = "near"
-reference = 0.08378999999999999
+reference = 0.08385
 noise = 0.000000000000000013877787807814457
-tolerance = 0.0016757999999999999
+tolerance = 0.0016769999999999999
 runs = [
-    0.08379,
-    0.08379,
-    0.08379,
+    0.08385,
+    0.08385,
+    0.08385,
 ]
 
 [[value]]
 name = "scatter_max"
 check = "near"
-reference = 0.45996
-noise = 0.00000000000000005551115123125783
-tolerance = 0.0091992
+reference = 0.46021
+noise = 0.0
+tolerance = 0.009204200000000001
 runs = [
-    0.45996,
-    0.45996,
-    0.45996,
+    0.46021,
+    0.46021,
+    0.46021,
 ]
 
 [[value]]
@@ -44,13 +44,13 @@ runs = [
 [[value]]
 name = "frame_ms"
 check = "report"
-reference = 11.908666666666667
-noise = 0.4944999999999986
-tolerance = 2.9771666666666667
+reference = 28.191666666666674
+noise = 9.496999999999996
+tolerance = 28.49099999999999
 runs = [
-    12.175,
-    11.579,
-    11.972,
+    24.635,
+    25.417,
+    34.523,
 ]
 
 [[value]]

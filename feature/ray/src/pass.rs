@@ -15,7 +15,8 @@
 
 use helio_core::graph::{ResourceBuilder, ResourceSize};
 use helio_core::{
-    DebugViewDescriptor, PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult,
+    DebugViewDescriptor, PassContext, PrepareContext, RenderPass, ResourceKey,
+    Result as HelioResult,
 };
 use helio_frame_api::gbuffer;
 use pulsar_scenedb::gpu::BufferKey;
@@ -72,11 +73,10 @@ const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const NOISE_TILE: u32 = 64;
 
-/// The shader's `RayFogGlobals` (112 bytes).
+/// The shader's `RayFogGlobals` (96 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
-    csm_splits: [f32; 4],
     origin_hi: [f32; 4],
     origin_lo: [f32; 4],
     stat_slots: [u32; 4],
@@ -116,10 +116,19 @@ struct Tex {
 }
 
 impl Tex {
-    fn new(device: &wgpu::Device, label: &str, size: [u32; 2], format: wgpu::TextureFormat) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        label: &str,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -156,7 +165,12 @@ type MarchKey = (
     wgpu::Buffer,
 );
 
-type CompositeBound = (wgpu::TextureView, wgpu::Buffer, wgpu::TextureView, wgpu::BindGroup);
+type CompositeBound = (
+    wgpu::TextureView,
+    wgpu::Buffer,
+    wgpu::TextureView,
+    wgpu::BindGroup,
+);
 
 pub struct RayFogPass {
     settings: RayFogSettings,
@@ -223,7 +237,11 @@ fn texture_entry(
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Texture { sample_type, view_dimension, multisampled: false },
+        ty: wgpu::BindingType::Texture {
+            sample_type,
+            view_dimension,
+            multisampled: false,
+        },
         count: None,
     }
 }
@@ -236,7 +254,11 @@ fn buffer_entry(
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility,
-        ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     }
 }
@@ -246,7 +268,12 @@ fn sampler_entry(
     visibility: wgpu::ShaderStages,
     ty: wgpu::SamplerBindingType,
 ) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry { binding, visibility, ty: wgpu::BindingType::Sampler(ty), count: None }
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Sampler(ty),
+        count: None,
+    }
 }
 
 fn storage_texture_entry(
@@ -266,8 +293,18 @@ fn storage_texture_entry(
     }
 }
 
-fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+fn buffer(
+    device: &wgpu::Device,
+    label: &str,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some(label),
+        size,
+        usage,
+        mapped_at_creation: false,
+    })
 }
 
 fn half_to_f32(bits: u16) -> f32 {
@@ -293,7 +330,11 @@ impl RayFogPass {
         ]
     }
 
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, settings: RayFogSettings) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        settings: RayFogSettings,
+    ) -> Self {
         let compute = wgpu::ShaderStages::COMPUTE;
         let ro = wgpu::BufferBindingType::Storage { read_only: true };
         let rw = wgpu::BufferBindingType::Storage { read_only: false };
@@ -336,7 +377,10 @@ impl RayFogPass {
             bind_group_layouts: &[Some(&march_layout)],
             immediate_size: 0,
         });
-        let pipeline = |module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, label: &str, entry: &str| {
+        let pipeline = |module: &wgpu::ShaderModule,
+                        layout: &wgpu::PipelineLayout,
+                        label: &str,
+                        entry: &str| {
             helio_core::shader::create_compute_pipeline(
                 device,
                 wgpu::ComputePipelineDescriptor {
@@ -374,7 +418,12 @@ impl RayFogPass {
             bind_group_layouts: &[Some(&temporal_layout)],
             immediate_size: 0,
         });
-        let temporal_pipeline = pipeline(&temporal_shader, &temporal_pl, "Ray Fog Temporal", "cs_temporal");
+        let temporal_pipeline = pipeline(
+            &temporal_shader,
+            &temporal_pl,
+            "Ray Fog Temporal",
+            "cs_temporal",
+        );
 
         let noise_shader = helio_core::shader::module_with(
             device,
@@ -398,7 +447,11 @@ impl RayFogPass {
         let noise_pipeline = pipeline(&noise_shader, &noise_pl, "Ray Fog Noise", "cs_noise");
         let noise_texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Ray Fog Noise"),
-            size: wgpu::Extent3d { width: NOISE_TILE, height: NOISE_TILE, depth_or_array_layers: NOISE_TILE },
+            size: wgpu::Extent3d {
+                width: NOISE_TILE,
+                height: NOISE_TILE,
+                depth_or_array_layers: NOISE_TILE,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D3,
@@ -495,12 +548,17 @@ impl RayFogPass {
         let fallback_shadow = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("Ray Fog Empty Shadow Atlas"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Depth32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor {
@@ -528,15 +586,35 @@ impl RayFogPass {
             shadow_sampler,
             repeat_sampler,
             linear_sampler,
-            globals: buffer(device, "Ray Fog Globals", std::mem::size_of::<Globals>() as u64, uniform_usage),
-            resolved: buffer(device, "Ray Fog Resolved", 2336, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
+            globals: buffer(
+                device,
+                "Ray Fog Globals",
+                std::mem::size_of::<Globals>() as u64,
+                uniform_usage,
+            ),
+            resolved: buffer(
+                device,
+                "Ray Fog Resolved",
+                2336,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            ),
             temporal_params: buffer(device, "Ray Fog Temporal Params", 16, uniform_usage),
             composite_params: buffer(device, "Ray Fog Composite Params", 16, uniform_usage),
-            fallback_lights: buffer(device, "Ray Fog No Lights", 128, storage),
+            fallback_lights: buffer(
+                device,
+                "Ray Fog No Lights",
+                helio_light_api::GPU_LIGHT_BYTES as u64,
+                storage,
+            ),
             fallback_matrices: buffer(device, "Ray Fog No Shadow Matrices", 96, storage),
             fallback_global: buffer(device, "Ray Fog No Global Row", 64, storage),
             fallback_volumes: buffer(device, "Ray Fog No Volume Row", 144, storage),
-            no_stats: buffer(device, "Ray Fog No Stats", u64::from(helio_core::stats::CAPACITY) * 4, storage),
+            no_stats: buffer(
+                device,
+                "Ray Fog No Stats",
+                u64::from(helio_core::stats::CAPACITY) * 4,
+                storage,
+            ),
             fallback_shadow,
             fallback_shadow_cleared: false,
             targets: None,
@@ -586,20 +664,31 @@ impl RayFogPass {
             targets.history[self.write_idx].texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) },
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(h),
+                },
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([encoder.finish()]);
-        readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
         let data = readback.slice(..).get_mapped_range().ok()?.to_vec();
         let mut out = Vec::with_capacity((w * h) as usize);
         for y in 0..h {
             for x in 0..w {
                 let at = (y * row + x * 8) as usize;
-                let px: [u16; 4] =
-                    std::array::from_fn(|i| u16::from_le_bytes([data[at + i * 2], data[at + i * 2 + 1]]));
+                let px: [u16; 4] = std::array::from_fn(|i| {
+                    u16::from_le_bytes([data[at + i * 2], data[at + i * 2 + 1]])
+                });
                 out.push(px.map(half_to_f32));
             }
         }
@@ -608,11 +697,18 @@ impl RayFogPass {
 
     /// The resolve step's answer (`global_row, sun_count, sun_a, sun_b, volumes, dropped`), for tests and tools.
     pub fn capture_resolved(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<[u32; 6]> {
-        let readback = buffer(device, "Ray Fog Resolved Readback", 2336, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+        let readback = buffer(
+            device,
+            "Ray Fog Resolved Readback",
+            2336,
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        );
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&self.resolved, 0, &readback, 0, 2336);
         queue.submit([encoder.finish()]);
-        readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
         let data = readback.slice(..).get_mapped_range().ok()?;
         let words: &[u32] = bytemuck::cast_slice(&data[..24]);
@@ -624,7 +720,10 @@ impl RayFogPass {
         self.quiet
     }
 
-    fn pass_through<'a>(&self, resources: &helio_core::ResourceRegistry<'a>) -> Option<&'a wgpu::TextureView> {
+    fn pass_through<'a>(
+        &self,
+        resources: &helio_core::ResourceRegistry<'a>,
+    ) -> Option<&'a wgpu::TextureView> {
         if !self.quiet {
             return None;
         }
@@ -640,7 +739,11 @@ impl RayFogPass {
 
     fn ensure_targets(&mut self, device: &wgpu::Device, full: [u32; 2]) {
         let low = crate::reference::grid_size(full, self.settings.divisor);
-        if self.targets.as_ref().is_some_and(|t| t.low == low && t.full == full) {
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.low == low && t.full == full)
+        {
             return;
         }
         self.targets = Some(Targets {
@@ -671,13 +774,7 @@ impl RenderPass for RayFogPass {
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        let mut reads = vec![
-            self.input,
-            gbuffer::DEPTH,
-            helio_light_api::SHADOW_ATLAS,
-            helio_light_api::STATIC_SHADOW_ATLAS,
-            helio_light_api::SHADOW_MATRICES,
-        ];
+        let mut reads = vec![self.input, gbuffer::DEPTH];
         reads.extend(self.alias);
         helio_frame_api::static_names(&reads)
     }
@@ -698,7 +795,11 @@ impl RenderPass for RayFogPass {
         self.debug_mode = mode;
     }
 
-    fn declare_frame_demands(&mut self, _ctx: &PrepareContext, demands: &mut helio_core::FrameDemands) {
+    fn declare_frame_demands(
+        &mut self,
+        _ctx: &PrepareContext,
+        demands: &mut helio_core::FrameDemands,
+    ) {
         // The shafts are lit through the sun's shadow maps.
         if !self.quiet {
             demands.demand(helio_light_api::SUN_SHADOW_MAPS);
@@ -710,14 +811,18 @@ impl RenderPass for RayFogPass {
         if let Some(alias) = self.alias {
             builder.read(alias);
         }
+        builder.read_optional(helio_light_api::SHADOW_ATLAS);
+        builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
+        builder.read_optional(helio_light_api::SHADOW_MATRICES);
         builder.write_color_raw(RAY_FOGGED_HDR, self.format, ResourceSize::MatchSurface);
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         let mut live = false;
-        for (liveness, key) in
-            [(&mut self.global_rows, RAY_FOG_GLOBAL), (&mut self.volume_rows, RAY_FOG_VOLUMES)]
-        {
+        for (liveness, key) in [
+            (&mut self.global_rows, RAY_FOG_GLOBAL),
+            (&mut self.volume_rows, RAY_FOG_VOLUMES),
+        ] {
             let rows = ctx.scene_buffers.get(BufferKey::of(key));
             liveness.update(ctx.device, ctx.queue, rows);
             live |= rows.is_some_and(|handle| liveness.maybe_live(handle));
@@ -762,11 +867,17 @@ impl RenderPass for RayFogPass {
         // History is good only for the frame right after one this pass drew, from the camera
         // this frame's matrices say it came from, in the same frame origin.
         let cam = ctx.camera_data;
-        let origin = [ctx.world_origin.x.to_bits(), ctx.world_origin.y.to_bits(), ctx.world_origin.z.to_bits()];
+        let origin = [
+            ctx.world_origin.x.to_bits(),
+            ctx.world_origin.y.to_bits(),
+            ctx.world_origin.z.to_bits(),
+        ];
         let continuous = self.last_frame.is_some_and(|f| f + 1 == ctx.frame_num)
             && self.previous_origin == Some(origin)
             && self.previous_view_proj.is_some_and(|prev| {
-                prev.iter().zip(cam.prev_view_proj).all(|(a, b)| b.is_finite() && (a - b).abs() <= 0.001)
+                prev.iter()
+                    .zip(cam.prev_view_proj)
+                    .all(|(a, b)| b.is_finite() && (a - b).abs() <= 0.001)
             });
         if !continuous {
             self.history_valid = false;
@@ -783,7 +894,10 @@ impl RenderPass for RayFogPass {
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &self.fallback_shadow,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -806,7 +920,8 @@ impl RenderPass for RayFogPass {
                 stats.add_named(STAT_GRID, u64::from(low[0]) * u64::from(low[1]));
                 (
                     stats.buffer().clone(),
-                    [STAT_PIXELS, STAT_TAPS, STAT_TAPS_CUT, STAT_CAP_HITS].map(|name| stats.slot(name).index()),
+                    [STAT_PIXELS, STAT_TAPS, STAT_TAPS_CUT, STAT_CAP_HITS]
+                        .map(|name| stats.slot(name).index()),
                 )
             }
             None => (self.no_stats.clone(), [helio_core::stats::CAPACITY - 1; 4]),
@@ -816,7 +931,6 @@ impl RenderPass for RayFogPass {
         let hi = o.as_vec3();
         let lo = (o - hi.as_dvec3()).as_vec3();
         let globals = Globals {
-            csm_splits: helio_light_api::CSM_SPLITS,
             origin_hi: hi.extend(0.0).to_array(),
             origin_lo: lo.extend(0.0).to_array(),
             stat_slots: slots,
@@ -831,7 +945,8 @@ impl RenderPass for RayFogPass {
             wind_x: 0.0,
             wind_z: 0.0,
         };
-        ctx.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        ctx.queue
+            .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         ctx.queue.write_buffer(
             &self.temporal_params,
             0,
@@ -889,23 +1004,74 @@ impl RenderPass for RayFogPass {
                 label: Some("Ray Fog March BG"),
                 layout: &self.march_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: ctx.camera.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: self.globals.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: lights.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: matrices.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(shadow_atlas) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(static_atlas) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&self.shadow_sampler) },
-                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(ctx.depth) },
-                    wgpu::BindGroupEntry { binding: 8, resource: global_rows.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 9, resource: volume_rows.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 10, resource: self.resolved.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&self.noise) },
-                    wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::Sampler(&self.repeat_sampler) },
-                    wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&t.scatter.view) },
-                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&t.info.view) },
-                    wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&t.depth.view) },
-                    wgpu::BindGroupEntry { binding: 16, resource: stats_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: ctx.camera.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.globals.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: lights.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: matrices.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(shadow_atlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(static_atlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(ctx.depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: global_rows.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: volume_rows.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: self.resolved.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(&self.noise),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::Sampler(&self.repeat_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 13,
+                        resource: wgpu::BindingResource::TextureView(&t.scatter.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: wgpu::BindingResource::TextureView(&t.info.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: wgpu::BindingResource::TextureView(&t.depth.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 16,
+                        resource: stats_buffer.as_entire_binding(),
+                    },
                 ],
             });
             self.march_bg = Some((march_key, bg));
@@ -913,33 +1079,53 @@ impl RenderPass for RayFogPass {
         }
         if self.temporal_bg[write_idx].is_none() {
             let t = self.targets.as_ref().unwrap();
-            self.temporal_bg[write_idx] = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Ray Fog Temporal BG"),
-                layout: &self.temporal_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: ctx.camera.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: self.temporal_params.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&t.scatter.view) },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&t.history[read_idx].view),
-                    },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_sampler) },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&t.history[write_idx].view),
-                    },
-                ],
-            }));
+            self.temporal_bg[write_idx] =
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Ray Fog Temporal BG"),
+                    layout: &self.temporal_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: ctx.camera.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: self.temporal_params.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&t.scatter.view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&t.history[read_idx].view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(
+                                &t.history[write_idx].view,
+                            ),
+                        },
+                    ],
+                }));
         }
         let input: &wgpu::TextureView = registry
             .read(ResourceKey::new(self.input), "RayFog")
             .ok_or_else(|| {
-                helio_core::Error::InvalidPassConfig(format!("RayFogPass requires published {} input", self.input))
+                helio_core::Error::InvalidPassConfig(format!(
+                    "RayFogPass requires published {} input",
+                    self.input
+                ))
             })?;
         let target: &wgpu::TextureView = registry
             .get(ResourceKey::new(RAY_FOGGED_HDR))
-            .ok_or_else(|| helio_core::Error::InvalidPassConfig("RayFogPass has no output".into()))?;
+            .ok_or_else(|| {
+                helio_core::Error::InvalidPassConfig("RayFogPass has no output".into())
+            })?;
         let stale = match &self.composite_bg[write_idx] {
             Some((i, c, d, _)) => i != input || c != ctx.camera || d != ctx.depth,
             None => true,
@@ -950,19 +1136,38 @@ impl RenderPass for RayFogPass {
                 label: Some("Ray Fog Composite BG"),
                 layout: &self.composite_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: ctx.camera.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: self.composite_params.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(input) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(ctx.depth) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: ctx.camera.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.composite_params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(input),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(ctx.depth),
+                    },
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::TextureView(&t.history[write_idx].view),
                     },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&t.info.view) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&t.depth.view) },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&t.info.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&t.depth.view),
+                    },
                 ],
             });
-            self.composite_bg[write_idx] = Some((input.clone(), ctx.camera.clone(), ctx.depth.clone(), bg));
+            self.composite_bg[write_idx] =
+                Some((input.clone(), ctx.camera.clone(), ctx.depth.clone(), bg));
         }
         if !self.noise_ready {
             self.noise_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -977,8 +1182,10 @@ impl RenderPass for RayFogPass {
 
         let mut cmds = ctx.graphics_cmds();
         if !self.noise_ready {
-            let mut pass = cmds
-                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Ray Fog Noise"), timestamp_writes: None });
+            let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Ray Fog Noise"),
+                timestamp_writes: None,
+            });
             pass.set_pipeline(&self.noise_pipeline);
             pass.set_bind_group(0, self.noise_bg.as_ref().unwrap(), &[]);
             pass.dispatch_workgroups(NOISE_TILE / 4, NOISE_TILE / 4, NOISE_TILE / 4);
@@ -996,8 +1203,10 @@ impl RenderPass for RayFogPass {
             pass.dispatch_workgroups(1, 1, 1);
         }
         {
-            let mut pass = cmds
-                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Ray Fog March"), timestamp_writes: None });
+            let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Ray Fog March"),
+                timestamp_writes: None,
+            });
             pass.set_pipeline(&self.march_pipeline);
             pass.set_bind_group(0, march_bg, &[]);
             pass.dispatch_workgroups(low[0].div_ceil(8), low[1].div_ceil(8), 1);
@@ -1019,7 +1228,10 @@ impl RenderPass for RayFogPass {
                     resolve_target: None,
                     depth_slice: None,
                     // Every pixel is written by the full-screen triangle.
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,

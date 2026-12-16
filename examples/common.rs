@@ -473,13 +473,19 @@ pub fn headless_gpu() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
 pub fn capture_png(
     scene_db: &pulsar_scenedb::SceneDb,
     renderer: &mut Renderer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    device: &Arc<wgpu::Device>,
+    queue: &Arc<wgpu::Queue>,
     camera: &helio::Camera,
     size: (u32, u32),
     frames: u32,
     path: &str,
 ) -> f64 {
+    let mut rays = device
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY)
+        .then(|| {
+            helio_mesh_host::ray_tracing::SceneDbRayTracing::partial(device.clone(), queue.clone())
+        });
     let (width, height) = size;
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Probe target"),
@@ -495,11 +501,26 @@ pub fn capture_png(
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
+    renderer.set_frame_delta_override(Some(1.0 / 60.0));
     let view = target.create_view(&Default::default());
+    // Wait for deferred pipeline compiles before and after each frame so every
+    // run renders the exact same `frames` count at deterministic frame indices.
     for _ in 0..frames {
+        while helio_core::compile::in_flight() > 0 {
+            std::thread::yield_now();
+        }
         flush_scene_db(scene_db, queue);
+        if let Some(rays) = &mut rays {
+            match rays.prepare(&scene_db.world) {
+                Ok(_) => rays.publish(renderer),
+                Err(error) => log::warn!("scene rays: {error}"),
+            }
+        }
         renderer.render(camera, &view).expect("probe frame");
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        while helio_core::compile::in_flight() > 0 {
+            std::thread::yield_now();
+        }
     }
     // Rows in the copy are padded to the API's alignment.
     let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);

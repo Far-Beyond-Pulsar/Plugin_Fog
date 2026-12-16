@@ -49,7 +49,6 @@ const SHAPE_BOX: u32 = 0u;
 const DEFAULT_SHAFT_CAP: f32 = 0.25;
 
 struct RayFogGlobals {
-    csm_splits: vec4<f32>,
     // The frame's world origin (hi + lo): heights are world heights.
     origin_hi: vec4<f32>,
     origin_lo: vec4<f32>,
@@ -254,7 +253,7 @@ fn light_visibility(light: GpuLight, p: vec3<f32>) -> f32 {
     taps_used++;
     if textureDimensions(shadow_atlas).x <= 1u { return 1.0; }
     let eye = cameras[0].position_near.xyz;
-    let face = shadow_map_face(light, p, eye, g.csm_splits);
+    let face = shadow_map_face(light, p, eye);
     if face >= arrayLength(&shadow_matrices) { return 1.0; }
     let q = shadow_map_query_point(light, face, p, 1.5, 0.02);
     let proj = shadow_project(shadow_matrices[face].mat, q);
@@ -352,7 +351,7 @@ fn add_light(light: GpuLight, p: vec3<f32>, weight: f32, aniso: f32, gain: vec3<
     acc_weighted_t += lum * dot(p - pixel_origin, pixel_dir);
 }
 
-struct Medium {
+struct RayFogMedium {
     // 0 the view's global row, 1 a volume.
     kind: u32,
     index: u32,
@@ -366,7 +365,7 @@ struct Medium {
 }
 
 // Integrates the medium over [t0, t1] with `n` steps (at most MAX_STEPS).
-fn integrate(med: Medium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
+fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
     let len = t1 - t0;
     if len <= 0.0 { return; }
     let n = clamp(n_steps, 1u, MAX_STEPS);
@@ -532,7 +531,7 @@ fn march_pixel(px: vec2<u32>) {
         let row = global_rows[global_row];
         shaft_cap = row.tint.w;
         base_steps = clamp(select(g.steps, row.steps, row.steps != 0u), 4u, MAX_STEPS);
-        var med: Medium;
+        var med: RayFogMedium;
         med.kind = 0u;
         med.index = global_row;
         med.density = row.density;
@@ -571,7 +570,7 @@ fn march_pixel(px: vec2<u32>) {
     for (var j = 0u; j < MAX_PIXEL_VOLUMES; j++) {
         if j >= listed { break; }
         let row = volume_rows[idx[j]];
-        var med: Medium;
+        var med: RayFogMedium;
         med.kind = 1u;
         med.index = idx[j];
         med.density = row.density;

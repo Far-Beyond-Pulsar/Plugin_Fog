@@ -31,8 +31,8 @@ use pulsar_scenedb::gpu::BufferKey;
 
 /// Graph key of the fogged scene-linear image.
 pub const FOGGED_HDR: &str = "fogged_hdr";
-/// Default format. Graphs whose lighting target is packed HDR (e.g. HLFS's
-/// Rg11b10Ufloat) pass that format so transparency can blend into it.
+/// Default format. Graphs whose lighting target is packed HDR (an
+/// Rg11b10Ufloat target) pass that format so transparency can blend into it.
 pub const FOGGED_HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 pub struct FogCompositePass {
