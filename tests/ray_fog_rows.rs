@@ -9,7 +9,7 @@ use fog_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, Visibility, attachments};
+use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
 use fog_component::{RayFogComponent, RayFogShape, RayFogVolumeComponent};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
@@ -135,10 +135,10 @@ fn place(scene: &mut SceneDb, name: &str, transform: Transform) -> Entity {
 }
 
 fn at(position: [f64; 3]) -> Transform {
-    Transform {
+    Transform::new(TransformValue {
         position,
-        ..Transform::default()
-    }
+        ..TransformValue::default()
+    })
 }
 
 type Global = helio_pass_ray_fog::RayFogRow;
@@ -165,7 +165,7 @@ fn ray_fog_rows_follow_the_authored_components() {
     let mist = place(
         &mut scene,
         "mist",
-        Transform { position: [10.0, 0.0, 0.0], rotation: [0.0, 90.0, 0.0], scale: [2.0, 2.0, 2.0] },
+        Transform::new(TransformValue { position: [10.0, 0.0, 0.0], rotation: [0.0, 90.0, 0.0], scale: [2.0, 2.0, 2.0] }),
     );
     let mut volume = RayFogVolumeComponent::default();
     volume.size = [2.0, 4.0, 6.0];
@@ -208,7 +208,7 @@ fn ray_fog_rows_follow_the_authored_components() {
 
     // A disabled instance writes an inert row; moving the owner moves the volume.
     attachments::set_enabled(&mut scene.world, global, false);
-    scene.world.get_mut::<Transform>(mist).unwrap().position = [0.0, 0.0, 0.0];
+    scene.world.get_mut::<Transform>(mist).unwrap().get_mut().position = [0.0, 0.0, 0.0];
     let out = join.run(&mut scene);
     assert_eq!(join.read::<Global>(&out, "ray_fog_global")[0].enabled, 0);
     let v = join.read::<Volume>(&out, "ray_fog_volumes")[0];
