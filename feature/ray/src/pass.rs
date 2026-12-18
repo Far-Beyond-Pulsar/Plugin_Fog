@@ -21,7 +21,7 @@ use helio_core::{
 use helio_frame_api::gbuffer;
 use pulsar_scenedb::gpu::BufferKey;
 
-use crate::{RayFogSettings, RAY_FOGGED_HDR, RAY_FOG_GLOBAL, RAY_FOG_VOLUMES};
+use crate::{RayFogSettings, RAY_FOGGED_HDR, RAY_FOG_GLOBAL, RAY_FOG_VOLUMES, RAY_FOG_WIND};
 
 /// The first of the ray fog debug views' modes.
 pub const DEBUG_VIEW_FIRST: u32 = 400;
@@ -88,8 +88,7 @@ struct Globals {
     local_lights: u32,
     flutter: f32,
     time: f32,
-    wind_x: f32,
-    wind_z: f32,
+    _pad: [f32; 2],
 }
 
 /// The temporal shader's `TemporalParams` (16 bytes).
@@ -163,6 +162,7 @@ type MarchKey = (
     wgpu::Buffer,
     wgpu::Buffer,
     wgpu::Buffer,
+    wgpu::Buffer,
 );
 
 type CompositeBound = (
@@ -204,6 +204,7 @@ pub struct RayFogPass {
     fallback_matrices: wgpu::Buffer,
     fallback_global: wgpu::Buffer,
     fallback_volumes: wgpu::Buffer,
+    fallback_wind: wgpu::Buffer,
     no_stats: wgpu::Buffer,
     fallback_shadow: wgpu::TextureView,
     fallback_shadow_cleared: bool,
@@ -321,12 +322,13 @@ fn half_to_f32(bits: u16) -> f32 {
 
 impl RayFogPass {
     /// The snippets the march's shader reads.
-    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 4] {
+    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 5] {
         [
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_light_api::SHADOW_ATLAS_SNIPPET,
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
             helio_light_api::SHADOW_VISIBILITY_SNIPPET,
+            helio_foliage_api::WIND_SNIPPET,
         ]
     }
 
@@ -370,6 +372,7 @@ impl RayFogPass {
                 storage_texture_entry(14, SCATTER_FORMAT, d2),
                 storage_texture_entry(15, DEPTH_FORMAT, d2),
                 buffer_entry(16, compute, rw),
+                buffer_entry(17, compute, ro),
             ],
         });
         let march_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -609,6 +612,7 @@ impl RayFogPass {
             fallback_matrices: buffer(device, "Ray Fog No Shadow Matrices", 96, storage),
             fallback_global: buffer(device, "Ray Fog No Global Row", 64, storage),
             fallback_volumes: buffer(device, "Ray Fog No Volume Row", 144, storage),
+            fallback_wind: buffer(device, "Ray Fog No Wind", 48, storage),
             no_stats: buffer(
                 device,
                 "Ray Fog No Stats",
@@ -770,7 +774,12 @@ impl RenderPass for RayFogPass {
     }
 
     fn scene_buffers(&self) -> &'static [&'static str] {
-        &[helio_light_api::LIGHT_LIST, RAY_FOG_GLOBAL, RAY_FOG_VOLUMES]
+        &[
+            helio_light_api::LIGHT_LIST,
+            RAY_FOG_GLOBAL,
+            RAY_FOG_VOLUMES,
+            RAY_FOG_WIND,
+        ]
     }
 
     fn reads(&self) -> &'static [&'static str] {
@@ -815,6 +824,8 @@ impl RenderPass for RayFogPass {
         builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
         builder.read_optional(helio_light_api::SHADOW_MATRICES);
         builder.write_color_raw(RAY_FOGGED_HDR, self.format, ResourceSize::MatchSurface);
+        // While quiet, the input's view is published as the output.
+        builder.publish_alias(self.input, RAY_FOGGED_HDR);
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -942,8 +953,7 @@ impl RenderPass for RayFogPass {
             local_lights: u32::from(self.settings.local_lights),
             flutter: self.settings.flutter,
             time: self.time,
-            wind_x: 0.0,
-            wind_z: 0.0,
+            _pad: [0.0; 2],
         };
         ctx.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -986,6 +996,7 @@ impl RenderPass for RayFogPass {
         let lights = scene(helio_light_api::LIGHT_LIST, &self.fallback_lights);
         let global_rows = scene(RAY_FOG_GLOBAL, &self.fallback_global);
         let volume_rows = scene(RAY_FOG_VOLUMES, &self.fallback_volumes);
+        let wind = scene(RAY_FOG_WIND, &self.fallback_wind);
 
         let march_key: MarchKey = (
             ctx.camera.clone(),
@@ -997,6 +1008,7 @@ impl RenderPass for RayFogPass {
             global_rows.clone(),
             volume_rows.clone(),
             stats_buffer.clone(),
+            wind.clone(),
         );
         if self.march_bg.as_ref().map(|(k, _)| k) != Some(&march_key) {
             let t = self.targets.as_ref().unwrap();
@@ -1071,6 +1083,10 @@ impl RenderPass for RayFogPass {
                     wgpu::BindGroupEntry {
                         binding: 16,
                         resource: stats_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 17,
+                        resource: wind.as_entire_binding(),
                     },
                 ],
             });

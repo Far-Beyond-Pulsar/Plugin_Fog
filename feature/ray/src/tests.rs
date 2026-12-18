@@ -180,6 +180,61 @@ fn the_wisp_shape_is_bounded_and_monotone() {
     assert!(wisp_shape(0.45, 2.0) < wisp_shape(0.55, 2.0));
 }
 
+/// Candela is not lux: a lamp's knee reference falls with the distance of what it
+/// lights from it, and stays bounded for a ray through the lamp.
+#[test]
+fn a_local_lights_reference_is_what_a_surface_takes_where_it_is_seen() {
+    let (o, d) = (Vec3::ZERO, Vec3::X);
+    let reference = |position: Vec3, range: f32| {
+        let span = lit_interval(position, range, Vec3::NEG_Y, None, o, d, 0.05, 1e3).unwrap();
+        local_reference(4000.0, position, o, d, span)
+    };
+    // A short lit chord 10 m off the lamp: about I / d^2.
+    let far = reference(Vec3::new(20.0, 10.0, 0.0), 10.1);
+    assert!((far - 40.0).abs() < 2.0, "{far}");
+    // Through the lamp: the mean over the chord of 50 m, not the lamp's own point.
+    let through = reference(Vec3::new(20.0, 0.0, 0.0), 25.0);
+    assert!(through < 4000.0 / 100.0, "{through}");
+    // Out of range: nothing.
+    assert!(lit_interval(Vec3::new(0.0, 50.0, 0.0), 10.0, Vec3::NEG_Y, None, o, d, 0.05, 1e3).is_none());
+}
+
+/// The interval a spot lights is where its cone's test passes.
+#[test]
+fn a_spots_lit_interval_matches_its_cone() {
+    let position = Vec3::new(10.0, 8.0, 1.0);
+    let range = 30.0;
+    let outer = 32.0_f32.to_radians().cos();
+    for axis in [Vec3::NEG_Y, Vec3::X, Vec3::NEG_X, Vec3::new(0.4, -0.9, 0.1).normalize()] {
+        for d in [Vec3::X, Vec3::new(1.0, 0.8, 0.1).normalize(), Vec3::new(0.3, 1.0, 0.0).normalize()] {
+            let span = lit_interval(position, range, axis, Some(outer), Vec3::ZERO, d, 0.0, 100.0);
+            for i in 0..2000 {
+                let t = i as f32 * 0.05 + 0.011;
+                let q = d * t - position;
+                let inside = q.length() <= range && q.normalize().dot(axis) >= outer;
+                let listed = span.is_some_and(|(lo, hi)| t >= lo && t <= hi);
+                let edge = span.is_some_and(|(lo, hi)| (t - lo).abs() < 0.02 || (t - hi).abs() < 0.02);
+                assert!(inside == listed || edge, "axis {axis}, ray {d}, t {t}: {span:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_wisps_move_with_the_wind_they_follow() {
+    let mut row = RayFogVolumeRow::default();
+    row.wisp = [2.0, 0.4, 5.0, 0.6];
+    row.drift = [0.0, 0.0, 0.0, 0.5];
+    let wind = Vec3::new(3.0, 0.0, 0.0);
+    // What the pattern shows at m at time 0 it shows 0.5 * 3 m/s downwind a second later.
+    let at = |m: Vec3, t: f32| m / row.wisp[0] - wisp_offset(&row, wind, t);
+    let m = Vec3::new(1.0, 2.0, 3.0);
+    assert!((at(m, 0.0) - at(m + wind * 0.5, 1.0)).length() < 1e-5);
+    row.drift[3] = 0.0;
+    assert_eq!(wisp_offset(&row, wind, 1.0), Vec3::ZERO);
+    assert!(MARCH_SHADER.contains("level_wind[0].direction_speed"));
+}
+
 #[test]
 fn the_grid_follows_the_resolution() {
     assert_eq!(grid_size([2760, 1220], 4), [690, 305]);
@@ -206,6 +261,7 @@ fn the_shaders_validate() {
             helio_light_api::SHADOW_ATLAS_SNIPPET,
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
             helio_light_api::SHADOW_VISIBILITY_SNIPPET,
+            helio_foliage_api::WIND_SNIPPET,
         ],
     );
     validates(TEMPORAL_SHADER, &[]);

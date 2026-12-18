@@ -299,6 +299,8 @@ impl RenderPass for FogCompositePass {
         builder.read(crate::FOG_PARAMETERS);
         builder.read_optional(PORTAL_MASK);
         builder.write_color_raw(FOGGED_HDR, self.format, ResourceSize::MatchSurface);
+        // While quiet, the input's view is published as the output.
+        builder.publish_alias(self.input, FOGGED_HDR);
     }
 
     fn render_pass_descriptor_with_storage<'a>(

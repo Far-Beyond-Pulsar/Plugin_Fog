@@ -23,6 +23,7 @@ impl Feature for RayFogFeature {
         registrar.consumes(helio_light_api::SCENE_LIGHTS);
         registrar.consumes(crate::RAY_FOG_GLOBAL_ROWS);
         registrar.consumes(crate::RAY_FOG_VOLUME_ROWS);
+        registrar.consumes(crate::RAY_FOG_WIND_ROWS);
         // Ray fog marches sun and local-light shafts against the shadow atlas,
         // so demand the atlas whenever ray fog is enabled (no cost when off).
         registrar.prepare(std::sync::Arc::new(|env| {

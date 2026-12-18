@@ -26,6 +26,9 @@ pub use feature::RayFogFeature;
 pub use pass::{RayFogPass, DEBUG_VIEWS, DEBUG_VIEW_FIRST};
 pub use settings::{RayFogSettings, RAY_FOG};
 
+/// The level's global wind (one `FoliageWindRow`, zero without a wind): what the
+/// wispy volumes drift with.
+pub const RAY_FOG_WIND: &str = "ray_fog_wind";
 /// Graph key of the scene colour with ray fog added.
 pub const RAY_FOGGED_HDR: &str = "ray_fogged_hdr";
 /// The global rows' buffer (`RayFogRow`, one per view, [`MAX_GLOBAL_ROWS`]).
@@ -180,6 +183,10 @@ pub const RAY_FOG_GLOBAL_ROWS: helio_core::BufferContract<RayFogRow> =
 /// The buffer the march reads [`RayFogVolumeRow`]s from.
 pub const RAY_FOG_VOLUME_ROWS: helio_core::BufferContract<RayFogVolumeRow> =
     helio_core::BufferContract::new(RAY_FOG_VOLUMES);
+
+/// The buffer the march reads the level's wind from.
+pub const RAY_FOG_WIND_ROWS: helio_core::BufferContract<helio_foliage_api::FoliageWindRow> =
+    helio_core::BufferContract::new(RAY_FOG_WIND);
 
 #[cfg(test)]
 pub(crate) const MARCH_SHADER: &str = include_str!("../shaders/ray_fog_march.wgsl");
