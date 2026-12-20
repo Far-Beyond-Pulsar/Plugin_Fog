@@ -23,6 +23,7 @@ impl Feature for RayFogFeature {
         registrar.consumes(helio_light_api::SCENE_LIGHTS);
         registrar.consumes(crate::RAY_FOG_GLOBAL_ROWS);
         registrar.consumes(crate::RAY_FOG_VOLUME_ROWS);
+        registrar.consumes(crate::RAY_FOG_WIND_ROWS);
         // On non-RT GPUs, ray fog marches sun and local-light shafts against the
         // shadow atlas, so demand it only when hardware ray queries are unavailable.
         // On ray-query GPUs, ray fog uses the scene TLAS and terrain sun-occlusion

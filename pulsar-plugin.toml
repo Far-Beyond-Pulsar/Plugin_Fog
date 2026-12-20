@@ -7,13 +7,14 @@ name = "Fog"
 description = "Global and local fog media: their components, rows and the renderer feature that integrates and composites them (volumetric fog)"
 enabled_by_default = true
 provides = [
-  { id = "pulsar.fog.rows", kind = "buffer", members = ["global_fog_media", "local_fog_media", "volumetric_fog_settings"] },
+  { id = "pulsar.fog.rows", kind = "buffer", members = ["global_fog_media", "local_fog_media", "volumetric_fog_settings", "ray_fog_global", "ray_fog_volumes", "ray_fog_wind"] },
 ]
 # Optional: without the lights the volumetric pass runs on the frame's stand-in.
 requires = [
   { id = "pulsar.lights.rows", optional = true },
   { id = "pulsar.lights.api", optional = true },
   { id = "pulsar.portals.api", optional = true },
+  { id = "pulsar.foliage.api", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it

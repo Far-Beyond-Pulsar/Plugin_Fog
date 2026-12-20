@@ -104,6 +104,90 @@ pub fn equiangular(t0: f32, t1: f32, tc: f32, h: f32, u: f32, n: u32) -> (f32, f
     (t, (b - a) * (h * h + dx * dx) / (h * n as f32))
 }
 
+/// The part of `[t0, t1]` of the ray that a point or spot light reaches
+/// (`lit_interval`): inside its range and, when `outer_cos` is positive (a spot),
+/// the cone about unit `axis`. `None` when it reaches none of it.
+#[allow(clippy::too_many_arguments)]
+pub fn lit_interval(
+    position: Vec3,
+    range: f32,
+    axis: Vec3,
+    outer_cos: Option<f32>,
+    o: Vec3,
+    d: Vec3,
+    t0: f32,
+    t1: f32,
+) -> Option<(f32, f32)> {
+    let m = o - position;
+    let md = m.dot(d);
+    let disc = md * md - (m.dot(m) - range * range);
+    if disc <= 0.0 {
+        return None;
+    }
+    let mut lo = t0.max(-md - disc.sqrt());
+    let mut hi = t1.min(-md + disc.sqrt());
+    if let Some(c) = outer_cos.filter(|c| *c > 0.0) {
+        let (da, ma) = (d.dot(axis), m.dot(axis));
+        let qa = da * da - c * c;
+        let qb = da * ma - c * c * md;
+        let qc = ma * ma - c * c * m.dot(m);
+        let q = qb * qb - qa * qc;
+        if qa.abs() < 1e-7 {
+            if qb.abs() < 1e-9 {
+                return None;
+            }
+            let t = -qc / (2.0 * qb);
+            if qb > 0.0 {
+                lo = lo.max(t);
+            } else {
+                hi = hi.min(t);
+            }
+            if ma + 0.5 * (lo + hi) * da < 0.0 {
+                return None;
+            }
+        } else {
+            if qa < 0.0 && q <= 0.0 {
+                return None;
+            }
+            let root = q.max(0.0).sqrt();
+            let (r0, r1) = ((-qb - root) / qa, (-qb + root) / qa);
+            let (near, far) = (r0.min(r1), r0.max(r1));
+            if qa < 0.0 {
+                lo = lo.max(near);
+                hi = hi.min(far);
+                if ma + 0.5 * (near + far) * da < 0.0 {
+                    return None;
+                }
+            } else if da > 0.0 {
+                lo = lo.max(far);
+            } else {
+                hi = hi.min(near);
+            }
+        }
+    }
+    (lo < hi).then_some((lo, hi))
+}
+
+/// What a white surface takes from a local light of `intensity` (candela) at
+/// `position` as the knee's reference for the lit part `span` of a ray
+/// (`local_reference`): intensity over the mean squared distance.
+pub fn local_reference(intensity: f32, position: Vec3, o: Vec3, d: Vec3, span: (f32, f32)) -> f32 {
+    let to_light = position - o;
+    let tc = to_light.dot(d);
+    let off = to_light - d * tc;
+    let (a, b) = (span.0 - tc, span.1 - tc);
+    let mean_d2 = off.dot(off) + (a * a + a * b + b * b) / 3.0;
+    intensity / mean_d2.max(0.05 * 0.05)
+}
+
+/// How far the wisps have travelled, in wisps (`wisp_offset`): the pattern at
+/// `m / scale - offset`, so it moves the way drift and wind blow. `wind` is in
+/// m/s along the volume's axes.
+pub fn wisp_offset(row: &RayFogVolumeRow, wind: Vec3, time: f32) -> Vec3 {
+    let scale = row.wisp[0].max(0.01);
+    (Vec3::from_slice(&row.drift) * row.wisp[1] + wind * row.drift[3]) * (time / scale)
+}
+
 // ── The wisps' noise ─────────────────────────────────────────────────────────
 
 /// Delegates to the frame's canonical hash (`helio_frame_api::sampling::hash`).

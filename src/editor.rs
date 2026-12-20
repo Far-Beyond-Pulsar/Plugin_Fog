@@ -80,7 +80,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         class_name: "RayFogVolumeComponent",
         label: "Ray Fog Volume",
-        order: 40,
+        order: 45,
         create_entry: Some("environment_ray_fog_volume"),
     });
 }

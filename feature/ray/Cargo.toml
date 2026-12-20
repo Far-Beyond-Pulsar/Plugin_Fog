@@ -14,6 +14,8 @@ host-rows = ["dep:helio-components", "dep:pulsar_scenedb_derive"]
 
 [dependencies]
 helio-light-api = { workspace = true }
+# The level's wind rows and the WGSL `Wind` row: the wisps drift with them.
+helio-foliage-api = { workspace = true }
 helio-components = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true, optional = true }
 helio-scene-join = { workspace = true }

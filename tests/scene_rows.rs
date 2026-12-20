@@ -7,7 +7,7 @@ use fog_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, Visibility, attachments};
+use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
 use fog_component::{GlobalFogComponent, LocalFogVolumeComponent};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
@@ -133,10 +133,10 @@ fn place(scene: &mut SceneDb, name: &str, transform: Transform) -> Entity {
 }
 
 fn at(position: [f64; 3]) -> Transform {
-    Transform {
+    Transform::new(TransformValue {
         position,
-        ..Transform::default()
-    }
+        ..TransformValue::default()
+    })
 }
 
 type GlobalRow = helio_pass_volumetric_fog::GlobalFogRow;
@@ -164,11 +164,11 @@ fn the_environment_join_follows_the_engines_authored_rows() {
     let mist = place(
         &mut scene,
         "mist",
-        Transform {
+        Transform::new(TransformValue {
             position: [10.0, 0.0, 0.0],
             rotation: [0.0, 90.0, 0.0],
             scale: [2.0, 2.0, 2.0],
-        },
+        }),
     );
     let mut local = LocalFogVolumeComponent::default();
     local.size = [2.0, 4.0, 6.0];
@@ -219,7 +219,7 @@ fn the_environment_join_follows_the_engines_authored_rows() {
 
     // Disabled instances write inert rows; moving an owner moves its volume.
     attachments::set_enabled(&mut scene.world, global, false);
-    scene.world.get_mut::<Transform>(mist).unwrap().position = [0.0, 0.0, 0.0];
+    scene.world.get_mut::<Transform>(mist).unwrap().get_mut().position = [0.0, 0.0, 0.0];
     let out = join.run(&mut scene);
     assert_eq!(
         join.row::<GlobalRow>(&out, "global_fog_media", global)
