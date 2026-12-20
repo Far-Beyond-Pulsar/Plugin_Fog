@@ -214,6 +214,16 @@ fn the_shaders_validate() {
 }
 
 #[test]
+fn the_rt_march_shaders_validate() {
+    let rt_snippets = [
+        helio_light_api::LIGHT_LIST_SNIPPET,
+        helio_light_api::SUN_OCCLUSION_SNIPPET,
+    ];
+    validates(&crate::pass::march_rt_source(true), &rt_snippets);
+    validates(&crate::pass::march_rt_source(false), &rt_snippets);
+}
+
+#[test]
 fn the_default_rows_are_off_the_picture_until_a_component_says_otherwise() {
     // An unauthored global row is zeroed: inactive, nothing marched.
     let zero: RayFogRow = bytemuck::Zeroable::zeroed();
