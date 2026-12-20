@@ -24,11 +24,13 @@ impl Feature for RayFogFeature {
         registrar.consumes(crate::RAY_FOG_GLOBAL_ROWS);
         registrar.consumes(crate::RAY_FOG_VOLUME_ROWS);
         registrar.consumes(crate::RAY_FOG_WIND_ROWS);
-        // Ray fog marches sun and local-light shafts against the shadow atlas,
-        // so demand the atlas whenever ray fog is enabled (no cost when off).
+        // On non-RT GPUs, ray fog marches sun and local-light shafts against the
+        // shadow atlas, so demand it only when hardware ray queries are unavailable.
+        // On ray-query GPUs, ray fog uses the scene TLAS and terrain sun-occlusion
+        // pages directly without forcing the 160 MiB shadow atlas onto the ray tier.
         registrar.prepare(std::sync::Arc::new(|env| {
             let settings = env.setting::<RayFogSettings>().copied().unwrap_or_default();
-            if settings.enabled {
+            if settings.enabled && !helio_feature_api::ray_queries_supported(env) {
                 env.shared(helio_light_api::ShadowAtlasDemand::default)
                     .request();
             }
@@ -46,8 +48,14 @@ impl Feature for RayFogFeature {
                     }
                     let input = color::current(build.env);
                     let alias = color::alias(build.env);
-                    let pass = RayFogPass::new(build.env.device, build.env.scene_format(), settings)
-                        .with_color_input(input, alias);
+                    let use_rt = helio_feature_api::ray_queries_supported(build.env);
+                    let pass = RayFogPass::new_with_mode(
+                        build.env.device,
+                        build.env.scene_format(),
+                        settings,
+                        use_rt,
+                    )
+                    .with_color_input(input, alias);
                     build.graph.add_pass(Box::new(pass));
                     color::advance_aliasing(build.env, RAY_FOGGED_HDR, input);
                     Ok(())
