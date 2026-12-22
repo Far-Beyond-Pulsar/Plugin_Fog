@@ -92,7 +92,8 @@ struct Globals {
     flutter: f32,
     time: f32,
     rays_cut_slot: u32,
-    _pad: u32,
+    /// `RayFogSettings::max_distance`: no medium is marched past it.
+    max_distance: f32,
 }
 
 /// The temporal shader's `TemporalParams` (16 bytes).
@@ -1323,7 +1324,7 @@ impl RenderPass for RayFogPass {
             flutter: self.settings.flutter,
             time: self.time,
             rays_cut_slot,
-            _pad: 0,
+            max_distance: self.settings.max_distance,
         };
         ctx.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
