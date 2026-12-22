@@ -70,9 +70,11 @@ pub struct RayFogVolumeComponent {
     pub drift: [f32; 4],
     #[gpu]
     pub extent: [f32; 4],
+    #[gpu]
+    pub quality: [f32; 4],
 }
 
-same_layout!(RayFogVolumeComponent, crate::RayFogVolumeRow, crate::RAY_FOG_VOLUME_ROWS, "ray_fog_volumes"; inv, enabled, shape, mode, lights, density, anisotropy, intensity, max_distance, tint, wisp, drift, extent);
+same_layout!(RayFogVolumeComponent, crate::RayFogVolumeRow, crate::RAY_FOG_VOLUME_ROWS, "ray_fog_volumes"; inv, enabled, shape, mode, lights, density, anisotropy, intensity, max_distance, tint, wisp, drift, extent, quality);
 
 impl Default for RayFogComponent {
     fn default() -> Self {

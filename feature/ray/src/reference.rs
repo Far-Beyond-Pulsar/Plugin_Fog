@@ -8,6 +8,13 @@ use glam::{Vec2, Vec3};
 
 use crate::{shape, RayFogVolumeRow};
 
+/// A volume's steps (`volume_steps`): the view's volume steps times its quality
+/// bias (0 is 1, clamped to half and twice), at most [`crate::MAX_STEPS`].
+pub fn volume_steps(steps: u32, bias: f32) -> u32 {
+    let scale = if bias > 0.0 { bias.clamp(0.5, 2.0) } else { 1.0 };
+    ((steps as f32 * scale + 0.5) as u32).clamp(1, crate::MAX_STEPS)
+}
+
 /// Henyey-Greenstein phase function (`helio_hg_phase`): `cos_theta` is the
 /// cosine between the ray and the direction toward the light.
 pub fn hg_phase(cos_theta: f32, g: f32) -> f32 {

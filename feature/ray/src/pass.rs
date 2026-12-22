@@ -71,12 +71,41 @@ const STAT_CAP_HITS: &str = "ray_fog.cap_hits";
 const STAT_GRID: &str = "ray_fog.grid_pixels";
 /// Ray-tier rays stopped at their candidate bounds.
 const STAT_RAYS_CUT: &str = "ray_fog.rays_cut";
+/// Volumes marched (one view's list; views add).
+const STAT_VOLUMES: &str = "ray_fog.volumes";
+/// Volumes in view left out of a full list.
+const STAT_VOLUMES_DROPPED: &str = "ray_fog.volumes_dropped";
+/// Views whose volume rows were full, so more may exist than were considered.
+const STAT_VOLUMES_FULL: &str = "ray_fog.volume_rows_full";
+/// Views drawn from the shadow maps, and with rays.
+const STAT_PROVIDER_MAPS: &str = "ray_fog.provider_maps";
+const STAT_PROVIDER_RAYS: &str = "ray_fog.provider_rays";
 
+/// The shader's `Resolved`, in bytes: eight words, the light counts and lists, the volumes.
+pub(crate) const RESOLVED_BYTES: u64 = (8 + 64 + 512 + 64) * 4;
+
+/// The Problems panel's line when volumes were left out.
+pub(crate) fn volume_warning(dropped: u64, rows_full: bool) -> Option<String> {
+    let max = crate::MAX_VOLUMES;
+    let scene = crate::MAX_SCENE_VOLUMES;
+    let full = format!(
+        "Only the first {scene} ray fog volumes of the level are considered; remove or merge some."
+    );
+    match (dropped > 0, rows_full) {
+        (false, false) => None,
+        (false, true) => Some(format!("WARNING: the level has too many ray fog volumes. {full}")),
+        (true, _) => Some(format!(
+            "WARNING: more than {max} ray fog volumes are in view. The {max} nearest the camera \
+             are drawn and {dropped} others are left out.{}",
+            if rows_full { format!(" {full}") } else { String::new() }
+        )),
+    }
+}
 const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const NOISE_TILE: u32 = 64;
 
-/// The shader's `RayFogGlobals` (96 bytes).
+/// The shader's `RayFogGlobals` (112 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
@@ -94,6 +123,10 @@ struct Globals {
     rays_cut_slot: u32,
     /// `RayFogSettings::max_distance`: no medium is marched past it.
     max_distance: f32,
+    shaft_cap: f32,
+    volumes_slot: u32,
+    dropped_slot: u32,
+    full_slot: u32,
 }
 
 /// The temporal shader's `TemporalParams` (16 bytes).
@@ -421,6 +454,9 @@ pub struct RayFogPass {
     previous_origin: Option<[u64; 3]>,
     time: f32,
     frame: u32,
+    /// The latest read-back volume counts, for [`volume_warning`].
+    volumes_dropped: u64,
+    volume_rows_full: bool,
 }
 
 fn texture_entry(
@@ -1006,7 +1042,7 @@ impl RayFogPass {
             resolved: buffer(
                 device,
                 "Ray Fog Resolved",
-                2336,
+                RESOLVED_BYTES,
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             ),
             temporal_params: buffer(device, "Ray Fog Temporal Params", 16, uniform_usage),
@@ -1019,7 +1055,7 @@ impl RayFogPass {
             ),
             fallback_matrices: buffer(device, "Ray Fog No Shadow Matrices", 96, storage),
             fallback_global: buffer(device, "Ray Fog No Global Row", 64, storage),
-            fallback_volumes: buffer(device, "Ray Fog No Volume Row", 144, storage),
+            fallback_volumes: buffer(device, "Ray Fog No Volume Row", 160, storage),
             fallback_wind: buffer(device, "Ray Fog No Wind", 48, storage),
             no_stats: buffer(
                 device,
@@ -1048,11 +1084,13 @@ impl RayFogPass {
             previous_origin: None,
             time: 0.0,
             frame: 0,
+            volumes_dropped: 0,
+            volume_rows_full: false,
         }
     }
 
-    /// Whether the march samples the shadow maps: always without ray queries,
-    /// and with them when [`RayFogSettings::sun_maps`] asks.
+    /// Whether the march samples the shadow maps: always without rays, and
+    /// with them when [`RayFogSettings::sun_maps`] asks.
     fn reads_maps(&self) -> bool {
         !self.use_rt || self.settings.sun_maps
     }
@@ -1123,23 +1161,24 @@ impl RayFogPass {
         Some(([w, h], out))
     }
 
-    /// The resolve step's answer (`global_row, sun_count, sun_a, sun_b, volumes, dropped`), for tests and tools.
-    pub fn capture_resolved(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<[u32; 6]> {
+    /// The resolve step's answer (`global_row, sun_count, sun_a, sun_b, volumes marched,
+    /// suns dropped, volumes dropped`), for tests and tools.
+    pub fn capture_resolved(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<[u32; 7]> {
         let readback = buffer(
             device,
             "Ray Fog Resolved Readback",
-            2336,
+            RESOLVED_BYTES,
             wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         );
         let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.resolved, 0, &readback, 0, 2336);
+        encoder.copy_buffer_to_buffer(&self.resolved, 0, &readback, 0, RESOLVED_BYTES);
         queue.submit([encoder.finish()]);
         readback
             .slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
         let data = readback.slice(..).get_mapped_range().ok()?;
-        let words: &[u32] = bytemuck::cast_slice(&data[..24]);
+        let words: &[u32] = bytemuck::cast_slice(&data[..28]);
         Some(std::array::from_fn(|i| words[i]))
     }
 
@@ -1293,6 +1332,10 @@ impl RenderPass for RayFogPass {
             live |= rows.is_some_and(|handle| liveness.maybe_live(handle));
         }
         self.quiet = !live && !self.live_last_frame && debug_view_of(self.debug_mode) == 0;
+        if self.quiet {
+            self.volumes_dropped = 0;
+            self.volume_rows_full = false;
+        }
         self.live_last_frame = live;
         self.time += ctx.delta_time.max(0.0);
         Ok(())
@@ -1306,6 +1349,10 @@ impl RenderPass for RayFogPass {
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
         // The pass records its own passes on the graphics stream.
         None
+    }
+
+    fn diagnostics(&self) -> Option<String> {
+        volume_warning(self.volumes_dropped, self.volume_rows_full)
     }
 
     fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
@@ -1381,20 +1428,33 @@ impl RenderPass for RayFogPass {
         let read_idx = 1 - write_idx;
 
         // Statistics: the GPU's counters, and what the CPU knows.
-        let (stats_buffer, slots, rays_cut_slot) = match ctx.stats() {
+        let maps_read = self.reads_maps();
+        let (stats_buffer, slots, rays_cut_slot, volume_slots) = match ctx.stats() {
             Some(stats) => {
                 stats.add_named(STAT_GRID, u64::from(low[0]) * u64::from(low[1]));
+                if maps_read {
+                    stats.add_named(STAT_PROVIDER_MAPS, 1);
+                }
+                if self.use_rt {
+                    stats.add_named(STAT_PROVIDER_RAYS, 1);
+                }
+                let latest = stats.latest();
+                self.volumes_dropped = latest.get(STAT_VOLUMES_DROPPED).unwrap_or(0);
+                self.volume_rows_full = latest.get(STAT_VOLUMES_FULL).unwrap_or(0) > 0;
                 (
                     stats.buffer().clone(),
                     [STAT_PIXELS, STAT_TAPS, STAT_TAPS_CUT, STAT_CAP_HITS]
                         .map(|name| stats.slot(name).index()),
                     stats.slot(STAT_RAYS_CUT).index(),
+                    [STAT_VOLUMES, STAT_VOLUMES_DROPPED, STAT_VOLUMES_FULL]
+                        .map(|name| stats.slot(name).index()),
                 )
             }
             None => (
                 self.no_stats.clone(),
                 [helio_core::stats::CAPACITY - 1; 4],
                 helio_core::stats::CAPACITY - 1,
+                [helio_core::stats::CAPACITY - 1; 3],
             ),
         };
 
@@ -1415,6 +1475,10 @@ impl RenderPass for RayFogPass {
             time: self.time,
             rays_cut_slot,
             max_distance: self.settings.max_distance,
+            shaft_cap: self.settings.shaft_cap,
+            volumes_slot: volume_slots[0],
+            dropped_slot: volume_slots[1],
+            full_slot: volume_slots[2],
         };
         ctx.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));

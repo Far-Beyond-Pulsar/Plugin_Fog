@@ -13,9 +13,9 @@ const VOLUME_PLACEMENT: Placement =
 
 /// `RayFogSourceRow`: the `RayFogRow` (16 words).
 pub const GLOBAL_SOURCE_ROW_BYTES: u64 = 16 * 4;
-/// `RayFogVolumeSourceRow`: local size vec4, then the `RayFogVolumeRow` (36 words) with
+/// `RayFogVolumeSourceRow`: local size vec4, then the `RayFogVolumeRow` (40 words) with
 /// its matrix and half extents left to the join.
-pub const VOLUME_SOURCE_ROW_BYTES: u64 = 40 * 4;
+pub const VOLUME_SOURCE_ROW_BYTES: u64 = 44 * 4;
 /// The source word the global rows' `enabled` is, which gates placing it.
 const GLOBAL_ENABLED_WORD: u32 = 2;
 /// The volume source word of `enabled` (after the size vec4).
@@ -50,12 +50,12 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: RayFogRowSo
                 BufferKey::of(crate::RAY_FOG_VOLUMES),
                 sources.volumes,
                 VOLUME_SOURCE_ROW_BYTES,
-                36,
+                40,
                 GATE_HIDDEN,
             )
             .placed_by(VOLUME_PLACEMENT)
             .gated_on(VOLUME_ENABLED_WORD)
-            .packed(crate::MAX_VOLUMES),
+            .packed(crate::MAX_SCENE_VOLUMES),
             RowTable::new(
                 "Ray Fog Rows Wind",
                 BufferKey::of(crate::RAY_FOG_WIND),
