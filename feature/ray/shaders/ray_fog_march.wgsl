@@ -66,7 +66,8 @@ struct RayFogGlobals {
     time: f32,
     // The stats counter of the ray tier's rays stopped at their candidate bounds.
     rays_cut_slot: u32,
-    _pad: u32,
+    // The setting's farthest march, m: what the sun's cascades were asked to cover.
+    max_distance: f32,
 }
 
 struct GlobalRow {
@@ -642,7 +643,7 @@ fn march_pixel(px: vec2<u32>) {
         med.use_local = false;
         med.shaft_cap = shaft_cap;
         med.wind = wind;
-        let t1 = min(t_surface, row.max_distance);
+        let t1 = min(t_surface, min(row.max_distance, g.max_distance));
         integrate(med, NEAR_METRES, t1, base_steps, jitter);
     }
 
@@ -656,7 +657,8 @@ fn march_pixel(px: vec2<u32>) {
         if v >= rows { break; }
         let row = volume_rows[v];
         if row.enabled == 0u { continue; }
-        let reach = min(t_surface, select(row.max_distance, 1e30, row.max_distance <= 0.0));
+        let asked = select(row.max_distance, 1e30, row.max_distance <= 0.0);
+        let reach = min(t_surface, min(asked, g.max_distance));
         let span = volume_interval(row, eye, dir, NEAR_METRES, reach);
         if span.x < span.y {
             if listed < MAX_PIXEL_VOLUMES {
