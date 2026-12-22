@@ -373,6 +373,14 @@ fn dropped_volumes_are_reported() {
 }
 
 #[test]
+fn non_finite_pixels_are_reported() {
+    use crate::pass::nonfinite_warning;
+    assert_eq!(nonfinite_warning(0), None);
+    let line = nonfinite_warning(12).expect("reported");
+    assert!(line.starts_with("WARNING:") && line.contains("12"), "{line}");
+}
+
+#[test]
 fn the_resolved_buffer_is_the_shaders_struct() {
     let module = naga::front::wgsl::parse_str(
         helio_core::shader::resolve_with(MARCH_SHADER, &crate::RayFogPass::march_snippets()).as_ref(),

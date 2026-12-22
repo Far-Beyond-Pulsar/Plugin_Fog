@@ -79,6 +79,8 @@ const STAT_VOLUMES_FULL: &str = "ray_fog.volume_rows_full";
 /// Views drawn from the shadow maps, and with rays.
 const STAT_PROVIDER_MAPS: &str = "ray_fog.provider_maps";
 const STAT_PROVIDER_RAYS: &str = "ray_fog.provider_rays";
+/// Grid pixels whose scattering was not a number (a broken light or row).
+const STAT_NONFINITE: &str = "ray_fog.nonfinite";
 
 /// The shader's `Resolved`, in bytes: eight words, the light counts and lists, the volumes.
 pub(crate) const RESOLVED_BYTES: u64 = (8 + 64 + 512 + 64) * 4;
@@ -100,11 +102,21 @@ pub(crate) fn volume_warning(dropped: u64, rows_full: bool) -> Option<String> {
         )),
     }
 }
+
+/// The Problems panel's line when pixels were dropped as not a number.
+pub(crate) fn nonfinite_warning(pixels: u64) -> Option<String> {
+    (pixels > 0).then(|| {
+        format!(
+            "WARNING: ray fog computed a non-finite value on {pixels} of its pixels and left them \
+             unlit: check the lights' colour, intensity and placement and the ray fog values."
+        )
+    })
+}
 const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const NOISE_TILE: u32 = 64;
 
-/// The shader's `RayFogGlobals` (112 bytes).
+/// The shader's `RayFogGlobals` (128 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
@@ -126,6 +138,8 @@ struct Globals {
     volumes_slot: u32,
     dropped_slot: u32,
     full_slot: u32,
+    nonfinite_slot: u32,
+    _pad: [u32; 3],
 }
 
 /// The temporal shader's `TemporalParams` (16 bytes).
@@ -314,6 +328,8 @@ pub struct RayFogPass {
     /// The latest read-back volume counts, for [`volume_warning`].
     volumes_dropped: u64,
     volume_rows_full: bool,
+    /// The latest read-back count, for [`nonfinite_warning`].
+    nonfinite_pixels: u64,
 }
 
 fn texture_entry(
@@ -815,6 +831,7 @@ impl RayFogPass {
             frame: 0,
             volumes_dropped: 0,
             volume_rows_full: false,
+            nonfinite_pixels: 0,
         }
     }
 
@@ -1047,6 +1064,7 @@ impl RenderPass for RayFogPass {
         if self.quiet {
             self.volumes_dropped = 0;
             self.volume_rows_full = false;
+            self.nonfinite_pixels = 0;
         }
         self.live_last_frame = live;
         self.time += ctx.delta_time.max(0.0);
@@ -1064,7 +1082,14 @@ impl RenderPass for RayFogPass {
     }
 
     fn diagnostics(&self) -> Option<String> {
-        volume_warning(self.volumes_dropped, self.volume_rows_full)
+        let lines: Vec<String> = [
+            volume_warning(self.volumes_dropped, self.volume_rows_full),
+            nonfinite_warning(self.nonfinite_pixels),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
@@ -1140,7 +1165,7 @@ impl RenderPass for RayFogPass {
 
         // Statistics: the GPU's counters, and what the CPU knows.
         let maps_read = self.reads_maps();
-        let (stats_buffer, slots, rays_cut_slot, volume_slots) = match ctx.stats() {
+        let (stats_buffer, slots, rays_cut_slot, volume_slots, nonfinite_slot) = match ctx.stats() {
             Some(stats) => {
                 stats.add_named(STAT_GRID, u64::from(low[0]) * u64::from(low[1]));
                 if maps_read {
@@ -1152,6 +1177,7 @@ impl RenderPass for RayFogPass {
                 let latest = stats.latest();
                 self.volumes_dropped = latest.get(STAT_VOLUMES_DROPPED).unwrap_or(0);
                 self.volume_rows_full = latest.get(STAT_VOLUMES_FULL).unwrap_or(0) > 0;
+                self.nonfinite_pixels = latest.get(STAT_NONFINITE).unwrap_or(0);
                 (
                     stats.buffer().clone(),
                     [STAT_PIXELS, STAT_TAPS, STAT_TAPS_CUT, STAT_CAP_HITS]
@@ -1159,6 +1185,7 @@ impl RenderPass for RayFogPass {
                     stats.slot(STAT_RAYS_CUT).index(),
                     [STAT_VOLUMES, STAT_VOLUMES_DROPPED, STAT_VOLUMES_FULL]
                         .map(|name| stats.slot(name).index()),
+                    stats.slot(STAT_NONFINITE).index(),
                 )
             }
             None => (
@@ -1166,6 +1193,7 @@ impl RenderPass for RayFogPass {
                 [helio_core::stats::CAPACITY - 1; 4],
                 helio_core::stats::CAPACITY - 1,
                 [helio_core::stats::CAPACITY - 1; 3],
+                helio_core::stats::CAPACITY - 1,
             ),
         };
 
@@ -1190,6 +1218,8 @@ impl RenderPass for RayFogPass {
             volumes_slot: volume_slots[0],
             dropped_slot: volume_slots[1],
             full_slot: volume_slots[2],
+            nonfinite_slot,
+            _pad: [0; 3],
         };
         ctx.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));

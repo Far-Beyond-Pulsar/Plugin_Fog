@@ -102,7 +102,8 @@ fn fs_composite(in: VOut) -> @location(0) vec4<f32> {
     let view_depth = select(1e30, helio_view_depth(cameras[0].proj, depth), !helio_is_sky(depth));
     let up = upsample(pixel, view_depth);
     let s = up.scatter;
-    let finite = (s == s) & (abs(s) < vec3<f32>(60000.0));
+    // By the exponent bits: a compiler may assume there is no NaN and fold `s == s`.
+    let finite = (bitcast<vec3<u32>>(s) & vec3<u32>(0x7f800000u)) != vec3<u32>(0x7f800000u);
     let added = select(vec3<f32>(0.0), s, finite);
     switch params.debug_view {
         case DEBUG_SCATTER: { return vec4<f32>(added * params.gain, 1.0); }
