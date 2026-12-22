@@ -271,13 +271,39 @@ fn the_shaders_validate() {
 
 #[test]
 fn the_rt_march_shaders_validate() {
-    let rt_snippets = [
-        helio_light_api::LIGHT_LIST_SNIPPET,
-        helio_light_api::SUN_OCCLUSION_SNIPPET,
-        helio_foliage_api::WIND_SNIPPET,
-    ];
-    validates(&crate::pass::march_rt_source(true), &rt_snippets);
-    validates(&crate::pass::march_rt_source(false), &rt_snippets);
+    use helio_mats::{MaterialBindingConfig, MaterialBindingMode};
+    let rt_snippets = crate::RayFogPass::march_rt_snippets();
+    for (mode, max_textures) in [
+        (MaterialBindingMode::BindingArray, 256),
+        (MaterialBindingMode::Expanded, 16),
+    ] {
+        let binding = MaterialBindingConfig { mode, max_textures };
+        validates(&crate::pass::march_rt_source(Some(binding)), &rt_snippets);
+    }
+    validates(&crate::pass::march_rt_source(None), &rt_snippets);
+}
+
+/// The ray query alpha-tests the cut-outs by the meshes' own test, under a
+/// candidate bound that leaves room for every cut-out the test allows, and a
+/// scene's opaque triangles are never candidates of it.
+#[test]
+fn the_ray_tier_tests_cut_outs_within_a_constant_bound() {
+    let cut_outs = shader_const(helio_mesh_api::RAY_CUT_OUT_SNIPPET.source, "MAX_CUT_OUTS");
+    let candidates = shader_const(crate::pass::RAYS_SHADER, "RAY_FOG_CANDIDATES");
+    assert!(
+        candidates >= cut_outs,
+        "{candidates} candidates, {cut_outs} cut-outs"
+    );
+    assert!(crate::pass::RAYS_SHADER.contains("candidates >= RAY_FOG_CANDIDATES"));
+    assert!(crate::pass::RAYS_SHADER.contains("cut_out_shadow(hit"));
+    let source = crate::pass::march_rt_source(Some(helio_mats::MaterialBindingConfig {
+        mode: helio_mats::MaterialBindingMode::Expanded,
+        max_textures: 16,
+    }));
+    assert!(source.contains("ray_fog_blocked(p, dir, t_max)"));
+    assert!(!source.contains("while rayQueryProceed(&rq) {}"));
+    // No flag that would make opaque triangles candidates (they would be read).
+    assert!(crate::pass::RAYS_SHADER.contains("RayDesc(0x04u,"));
 }
 
 #[test]

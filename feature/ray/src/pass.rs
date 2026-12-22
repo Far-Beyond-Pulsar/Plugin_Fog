@@ -21,6 +21,7 @@ use helio_core::{
 use helio_frame_api::gbuffer;
 use pulsar_scenedb::gpu::BufferKey;
 
+use crate::cut_outs::CutOuts;
 use crate::{RayFogSettings, RAY_FOGGED_HDR, RAY_FOG_GLOBAL, RAY_FOG_VOLUMES, RAY_FOG_WIND};
 
 /// The first of the ray fog debug views' modes.
@@ -68,6 +69,8 @@ const STAT_TAPS: &str = "ray_fog.taps";
 const STAT_TAPS_CUT: &str = "ray_fog.taps_cut";
 const STAT_CAP_HITS: &str = "ray_fog.cap_hits";
 const STAT_GRID: &str = "ray_fog.grid_pixels";
+/// Ray-tier rays stopped at their candidate bounds.
+const STAT_RAYS_CUT: &str = "ray_fog.rays_cut";
 
 const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -88,7 +91,8 @@ struct Globals {
     local_lights: u32,
     flutter: f32,
     time: f32,
-    _pad: [f32; 2],
+    rays_cut_slot: u32,
+    _pad: u32,
 }
 
 /// The temporal shader's `TemporalParams` (16 bytes).
@@ -186,18 +190,31 @@ type MarchRtKey = (
     wgpu::Buffer,
 );
 
+/// The ray query against the traced scene, appended to the ray tier's march.
+pub(crate) const RAYS_SHADER: &str = include_str!("../shaders/ray_fog_rays.wgsl");
+
+/// `body` (which holds [`RAYS_SHADER`]) with the cut-outs' alpha evaluator
+/// (`helio_mats::vg_alpha`, group 2) in front, for `binding`'s device.
+pub(crate) fn with_cut_out_alpha(body: &str, binding: helio_mats::MaterialBindingConfig) -> String {
+    use helio_mats::vg_alpha;
+    format!(
+        "{}enable wgpu_ray_query;\n{}\n{}\n{body}",
+        vg_alpha::module_header(binding),
+        vg_alpha::bindings_wgsl(binding, 2, 0),
+        vg_alpha::WGSL,
+    )
+}
+
 /// Derives the ray-tier march shader from the single shared `ray_fog_march.wgsl`
 /// source so resolve, phase, wisp, equiangular, and soft-cap math have one owner.
-pub(crate) fn march_rt_source(with_tlas: bool) -> String {
+/// `tlas` is the ray query variant's material binding; `None` builds the
+/// variant for a frame without an acceleration structure.
+pub(crate) fn march_rt_source(tlas: Option<helio_mats::MaterialBindingConfig>) -> String {
     let base = include_str!("../shaders/ray_fog_march.wgsl").replace("\r\n", "\n");
     let old_uses = "//!use shadow_atlas\n//!use shadow_lookup\n//!use shadow_visibility";
     assert!(base.contains(old_uses), "ray_fog_march.wgsl uses changed");
     let s = base.replacen(old_uses, "//!use sun_occlusion", 1);
-    let s = if with_tlas {
-        format!("enable wgpu_ray_query;\n{s}")
-    } else {
-        s
-    };
+    let with_tlas = tlas.is_some();
 
     let old_bindings = [
         "@group(0) @binding(3) var<storage, read> shadow_matrices: array<LightMatrix>;",
@@ -256,10 +273,7 @@ pub(crate) fn march_rt_source(with_tlas: bool) -> String {
             "        dir = to_light / dist;",
             "        t_max = max(dist - MIN_LIGHT_DISTANCE, 0.0);",
             "    }",
-            "    var rq: ray_query;",
-            "    rayQueryInitialize(&rq, acc_struct, RayDesc(0x04u, 0xffu, 0.01, t_max, p, dir));",
-            "    while rayQueryProceed(&rq) {}",
-            "    if rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE {",
+            "    if ray_fog_blocked(p, dir, t_max) {",
             "        return 0.0;",
             "    }",
             "",
@@ -290,7 +304,19 @@ pub(crate) fn march_rt_source(with_tlas: bool) -> String {
     } else {
         "select(0.0, 1.0, sun_occlusion_frame.info.x > 0.0),"
     };
-    s.replacen(old_provider, new_provider, 1)
+    let s = s.replacen(old_provider, new_provider, 1);
+
+    let Some(binding) = tlas else {
+        return s;
+    };
+    // The cut-outs' texture reads note their mips by turns, one pixel in
+    // `TEXTURE_DEMAND_TURNS` a frame.
+    let jitter = "    let jitter = pixel_noise(px);";
+    assert!(s.contains(jitter), "ray_fog_march.wgsl march_pixel changed");
+    let turn =
+        format!("{jitter}\n    texture_demand_take_turn(px.y * g.low_size.x + px.x, g.frame);");
+    let s = s.replacen(jitter, &turn, 1);
+    with_cut_out_alpha(&format!("{s}\n{RAYS_SHADER}"), binding)
 }
 
 pub struct RayFogPass {
@@ -336,6 +362,8 @@ pub struct RayFogPass {
     fallback_sun_occlusion: Option<(wgpu::TextureView, wgpu::Buffer, wgpu::Buffer)>,
 
     targets: Option<Targets>,
+    /// Groups 1 and 2 of the ray query march (the ray tier only).
+    cut_outs: Option<CutOuts>,
     march_bg: Option<(MarchKey, wgpu::BindGroup)>,
     march_rt_bg: Option<(MarchRtKey, wgpu::BindGroup)>,
     temporal_bg: [Option<wgpu::BindGroup>; 2],
@@ -460,11 +488,16 @@ impl RayFogPass {
     }
 
     /// The snippets the march's shader reads on the ray-query path.
-    pub fn march_rt_snippets() -> [helio_core::shader::ShaderSnippet; 3] {
+    pub fn march_rt_snippets() -> [helio_core::shader::ShaderSnippet; 8] {
         [
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_light_api::SUN_OCCLUSION_SNIPPET,
             helio_foliage_api::WIND_SNIPPET,
+            helio_frame_api::rays::stream::SNIPPET,
+            helio_mesh_api::RAY_ROWS_SNIPPET,
+            helio_mesh_api::MESH_VERTEX_DECODE_SNIPPET,
+            helio_mesh_api::RAY_SURFACE_SNIPPET,
+            helio_mesh_api::RAY_CUT_OUT_SNIPPET,
         ]
     }
 
@@ -518,8 +551,10 @@ impl RayFogPass {
             march_no_tlas_pipeline,
             march_no_tlas_layout,
             fallback_sun_occlusion,
+            cut_outs,
         ) = if use_rt {
-            let rt_src = march_rt_source(true);
+            let cut_outs = CutOuts::new(device);
+            let rt_src = march_rt_source(Some(cut_outs.binding));
             let rt_shader = helio_core::shader::module_with(
                 device,
                 "Ray Fog March RT",
@@ -558,10 +593,14 @@ impl RayFogPass {
             });
             let rt_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Ray Fog March RT PL"),
-                bind_group_layouts: &[Some(&rt_layout)],
+                bind_group_layouts: &[
+                    Some(&rt_layout),
+                    Some(&cut_outs.meshes_layout),
+                    Some(&cut_outs.materials_layout),
+                ],
                 immediate_size: 0,
             });
-            let no_tlas_src = march_rt_source(false);
+            let no_tlas_src = march_rt_source(None);
             let no_tlas_shader = helio_core::shader::module_with(
                 device,
                 "Ray Fog March SunOcc",
@@ -644,6 +683,7 @@ impl RayFogPass {
                 )),
                 Some(no_tlas_layout),
                 Some(fallback_sun_occlusion),
+                Some(cut_outs),
             )
         } else {
             // The resolve and the march share one layout: one bind group, two entry points.
@@ -685,6 +725,7 @@ impl RayFogPass {
                 pipeline(&march_shader, &march_pl, "Ray Fog Resolve", "cs_resolve"),
                 pipeline(&march_shader, &march_pl, "Ray Fog March", "cs_march"),
                 march_layout,
+                None,
                 None,
                 None,
                 None,
@@ -920,6 +961,7 @@ impl RayFogPass {
             fallback_shadow_cleared: false,
             fallback_sun_occlusion,
             targets: None,
+            cut_outs,
             march_bg: None,
             march_rt_bg: None,
             temporal_bg: [None, None],
@@ -1074,12 +1116,26 @@ impl RenderPass for RayFogPass {
     }
 
     fn scene_buffers(&self) -> &'static [&'static str] {
-        &[
+        const BASE: &[&str] = &[
             helio_light_api::LIGHT_LIST,
             RAY_FOG_GLOBAL,
             RAY_FOG_VOLUMES,
             RAY_FOG_WIND,
-        ]
+        ];
+        const RAYS: &[&str] = &[
+            helio_light_api::LIGHT_LIST,
+            RAY_FOG_GLOBAL,
+            RAY_FOG_VOLUMES,
+            RAY_FOG_WIND,
+            helio_mesh_api::MESH_VERTICES.name(),
+            helio_mesh_api::MESH_INDICES.name(),
+            helio_mats::MATERIALS.name(),
+        ];
+        if self.use_rt {
+            RAYS
+        } else {
+            BASE
+        }
     }
 
     fn reads(&self) -> &'static [&'static str] {
@@ -1124,6 +1180,7 @@ impl RenderPass for RayFogPass {
             builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
             builder.read_optional(helio_light_api::SUN_OCCLUSION_PAGES);
             builder.read_optional(helio_light_api::SUN_OCCLUSION_FRAME);
+            CutOuts::declare_resources(builder);
         } else {
             builder.read_optional(helio_light_api::SHADOW_ATLAS);
             builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
@@ -1233,16 +1290,21 @@ impl RenderPass for RayFogPass {
         let read_idx = 1 - write_idx;
 
         // Statistics: the GPU's counters, and what the CPU knows.
-        let (stats_buffer, slots) = match ctx.stats() {
+        let (stats_buffer, slots, rays_cut_slot) = match ctx.stats() {
             Some(stats) => {
                 stats.add_named(STAT_GRID, u64::from(low[0]) * u64::from(low[1]));
                 (
                     stats.buffer().clone(),
                     [STAT_PIXELS, STAT_TAPS, STAT_TAPS_CUT, STAT_CAP_HITS]
                         .map(|name| stats.slot(name).index()),
+                    stats.slot(STAT_RAYS_CUT).index(),
                 )
             }
-            None => (self.no_stats.clone(), [helio_core::stats::CAPACITY - 1; 4]),
+            None => (
+                self.no_stats.clone(),
+                [helio_core::stats::CAPACITY - 1; 4],
+                helio_core::stats::CAPACITY - 1,
+            ),
         };
 
         let o = ctx.world_origin;
@@ -1260,7 +1322,8 @@ impl RenderPass for RayFogPass {
             local_lights: u32::from(self.settings.local_lights),
             flutter: self.settings.flutter,
             time: self.time,
-            _pad: [0.0; 2],
+            rays_cut_slot,
+            _pad: 0,
         };
         ctx.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -1631,6 +1694,10 @@ impl RenderPass for RayFogPass {
             }));
         }
 
+        let cut_out_groups = match &mut self.cut_outs {
+            Some(cut_outs) if rt_has_tlas => Some(cut_outs.bind_frame(ctx)),
+            _ => None,
+        };
         let mut cmds = ctx.graphics_cmds();
         if !self.noise_ready {
             let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1668,6 +1735,10 @@ impl RenderPass for RayFogPass {
             });
             pass.set_pipeline(resolve_pipe);
             pass.set_bind_group(0, march_bg, &[]);
+            if let Some((meshes, materials)) = &cut_out_groups {
+                pass.set_bind_group(1, meshes, &[]);
+                pass.set_bind_group(2, materials, &[]);
+            }
             pass.dispatch_workgroups(1, 1, 1);
         }
         {
@@ -1677,6 +1748,10 @@ impl RenderPass for RayFogPass {
             });
             pass.set_pipeline(march_pipe);
             pass.set_bind_group(0, march_bg, &[]);
+            if let Some((meshes, materials)) = &cut_out_groups {
+                pass.set_bind_group(1, meshes, &[]);
+                pass.set_bind_group(2, materials, &[]);
+            }
             pass.dispatch_workgroups(low[0].div_ceil(8), low[1].div_ceil(8), 1);
         }
         {
