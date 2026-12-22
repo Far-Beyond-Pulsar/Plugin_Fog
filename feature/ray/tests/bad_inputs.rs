@@ -290,10 +290,10 @@ fn march(gpu: &Gpu, sun: GpuLight, row: RayFogRow) -> March {
         (0, cameras.as_entire_binding()),
         (1, globals.as_entire_binding()),
         (2, lights.as_entire_binding()),
-        (3, matrices.as_entire_binding()),
-        (4, view(&atlas)),
-        (5, view(&atlas)),
-        (6, wgpu::BindingResource::Sampler(&compare)),
+        (18, matrices.as_entire_binding()),
+        (19, view(&atlas)),
+        (20, view(&atlas)),
+        (21, wgpu::BindingResource::Sampler(&compare)),
         (7, view(&depth)),
         (8, global_rows.as_entire_binding()),
         (9, volume_rows.as_entire_binding()),
@@ -322,7 +322,7 @@ fn march(gpu: &Gpu, sun: GpuLight, row: RayFogRow) -> March {
         })
     };
     let resolve_group = group(&resolve, &[0, 1, 2, 8, 9, 10, 16]);
-    let march_group = group(&march, &(0..18).collect::<Vec<_>>());
+    let march_group = group(&march, &(0..22).collect::<Vec<_>>());
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     for (pipeline, group) in [(&resolve, &resolve_group), (&march, &march_group)] {
         let mut pass = encoder.begin_compute_pass(&Default::default());
