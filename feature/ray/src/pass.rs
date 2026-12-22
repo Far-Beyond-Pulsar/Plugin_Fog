@@ -70,12 +70,41 @@ const STAT_CAP_HITS: &str = "ray_fog.cap_hits";
 const STAT_GRID: &str = "ray_fog.grid_pixels";
 /// Traced lights' rays stopped at their candidate bounds.
 const STAT_RAYS_CUT: &str = "ray_fog.rays_cut";
+/// Volumes marched (one view's list; views add).
+const STAT_VOLUMES: &str = "ray_fog.volumes";
+/// Volumes in view left out of a full list.
+const STAT_VOLUMES_DROPPED: &str = "ray_fog.volumes_dropped";
+/// Views whose volume rows were full, so more may exist than were considered.
+const STAT_VOLUMES_FULL: &str = "ray_fog.volume_rows_full";
+/// Views drawn from the shadow maps, and with rays.
+const STAT_PROVIDER_MAPS: &str = "ray_fog.provider_maps";
+const STAT_PROVIDER_RAYS: &str = "ray_fog.provider_rays";
 
+/// The shader's `Resolved`, in bytes: eight words, the light counts and lists, the volumes.
+pub(crate) const RESOLVED_BYTES: u64 = (8 + 64 + 512 + 64) * 4;
+
+/// The Problems panel's line when volumes were left out.
+pub(crate) fn volume_warning(dropped: u64, rows_full: bool) -> Option<String> {
+    let max = crate::MAX_VOLUMES;
+    let scene = crate::MAX_SCENE_VOLUMES;
+    let full = format!(
+        "Only the first {scene} ray fog volumes of the level are considered; remove or merge some."
+    );
+    match (dropped > 0, rows_full) {
+        (false, false) => None,
+        (false, true) => Some(format!("WARNING: the level has too many ray fog volumes. {full}")),
+        (true, _) => Some(format!(
+            "WARNING: more than {max} ray fog volumes are in view. The {max} nearest the camera \
+             are drawn and {dropped} others are left out.{}",
+            if rows_full { format!(" {full}") } else { String::new() }
+        )),
+    }
+}
 const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 const NOISE_TILE: u32 = 64;
 
-/// The shader's `RayFogGlobals` (96 bytes).
+/// The shader's `RayFogGlobals` (112 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
@@ -93,6 +122,10 @@ struct Globals {
     rays_cut_slot: u32,
     /// `RayFogSettings::max_distance`: no medium is marched past it.
     max_distance: f32,
+    shaft_cap: f32,
+    volumes_slot: u32,
+    dropped_slot: u32,
+    full_slot: u32,
 }
 
 /// The temporal shader's `TemporalParams` (16 bytes).
@@ -169,9 +202,16 @@ type CompositeBound = (
 /// The bind group of what the march's rays meet.
 const OCCLUDERS_GROUP: u32 = 1;
 
-/// `light_reach` from the shadow maps, and by rays.
+/// The shadow maps' lookup, and what stands for it where none is read.
 const MAPS_SNIPPET: helio_core::shader::ShaderSnippet =
-    helio_core::wgsl_snippet!("//!use ray_fog_light_reach", "../shaders/ray_fog_maps.wgsl");
+    helio_core::wgsl_snippet!("//!use ray_fog_map_reach", "../shaders/ray_fog_maps.wgsl");
+const NO_MAPS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::shader::ShaderSnippet::new(
+    "//!use ray_fog_map_reach",
+    "fn map_reach(light: GpuLight, p: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }\n",
+);
+/// `light_reach` from the shadow maps alone, and by rays.
+const MAPPED_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use ray_fog_light_reach", "../shaders/ray_fog_mapped.wgsl");
 const RAYS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use ray_fog_light_reach", "../shaders/ray_fog_rays.wgsl");
 
@@ -203,9 +243,19 @@ enum LightReach {
     },
 }
 
+impl LightReach {
+    /// Whether the march samples the shadow maps: always without rays, and
+    /// with them when [`RayFogSettings::sun_maps`] asks.
+    fn reads_maps(&self, settings: &RayFogSettings) -> bool {
+        matches!(self, Self::Maps) || settings.sun_maps
+    }
+}
+
 pub struct RayFogPass {
     settings: RayFogSettings,
     reach: LightReach,
+    /// The maps' readers' say in how far the sun's cascades reach.
+    media_reach: Option<helio_light_api::MediaReach>,
     input: &'static str,
     alias: Option<&'static str>,
     format: wgpu::TextureFormat,
@@ -259,6 +309,9 @@ pub struct RayFogPass {
     previous_origin: Option<[u64; 3]>,
     time: f32,
     frame: u32,
+    /// The latest read-back volume counts, for [`volume_warning`].
+    volumes_dropped: u64,
+    volume_rows_full: bool,
 }
 
 fn texture_entry(
@@ -354,9 +407,10 @@ fn half_to_f32(bits: u16) -> f32 {
 
 impl RayFogPass {
     /// The snippets the march's shader reads on the shadow-atlas path.
-    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 6] {
+    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 7] {
         [
             helio_light_api::LIGHT_LIST_SNIPPET,
+            MAPPED_SNIPPET,
             MAPS_SNIPPET,
             helio_light_api::SHADOW_ATLAS_SNIPPET,
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
@@ -365,8 +419,9 @@ impl RayFogPass {
         ]
     }
 
-    /// The snippets the march's shader reads on the ray-query path.
-    pub fn march_rt_snippets() -> Vec<helio_core::shader::ShaderSnippet> {
+    /// The snippets the march's shader reads on the ray-query path; with
+    /// `sun_maps` ([`RayFogSettings::sun_maps`]), the shadow maps' lookup too.
+    pub fn march_rt_snippets(sun_maps: bool) -> Vec<helio_core::shader::ShaderSnippet> {
         let mut snippets = helio_mesh_api::RAY_OCCLUDER_SNIPPETS.to_vec();
         snippets.extend([
             helio_frame_api::rays::stream::SNIPPET,
@@ -376,6 +431,16 @@ impl RayFogPass {
             helio_foliage_api::WIND_SNIPPET,
             RAYS_SNIPPET,
         ]);
+        if sun_maps {
+            snippets.extend([
+                MAPS_SNIPPET,
+                helio_light_api::SHADOW_ATLAS_SNIPPET,
+                helio_light_api::SHADOW_LOOKUP_SNIPPET,
+                helio_light_api::SHADOW_VISIBILITY_SNIPPET,
+            ]);
+        } else {
+            snippets.push(NO_MAPS_SNIPPET);
+        }
         snippets
     }
 
@@ -389,7 +454,8 @@ impl RayFogPass {
     }
 
     /// Its light is cut by rays against the frame's meshes and the terrain's
-    /// sun occlusion, and no shadow map is read. The device has ray queries.
+    /// sun occlusion; the sun's shadow maps are read only when
+    /// [`RayFogSettings::sun_maps`] asks. The device has ray queries.
     pub fn traced(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -452,7 +518,7 @@ impl RayFogPass {
                 device,
                 "Ray Fog March",
                 &march_rt_source(helio_mats::MaterialBindingConfig::for_device(device)),
-                &Self::march_rt_snippets(),
+                &Self::march_rt_snippets(settings.sun_maps),
             ),
         };
         let d2_array = wgpu::TextureViewDimension::D2Array;
@@ -472,18 +538,20 @@ impl RayFogPass {
             buffer_entry(16, compute, rw),
             buffer_entry(17, compute, ro),
         ];
-        match &reach {
-            LightReach::Maps => march_entries.extend([
-                buffer_entry(3, compute, ro),
-                texture_entry(4, compute, depth, d2_array),
-                texture_entry(5, compute, depth, d2_array),
-                sampler_entry(6, compute, wgpu::SamplerBindingType::Comparison),
-            ]),
-            LightReach::Rays { .. } => march_entries.extend([
+        if let LightReach::Rays { .. } = &reach {
+            march_entries.extend([
                 buffer_entry(3, compute, uniform),
                 texture_entry(4, compute, float(false), d2),
                 buffer_entry(5, compute, ro),
-            ]),
+            ]);
+        }
+        if reach.reads_maps(&settings) {
+            march_entries.extend([
+                buffer_entry(18, compute, ro),
+                texture_entry(19, compute, depth, d2_array),
+                texture_entry(20, compute, depth, d2_array),
+                sampler_entry(21, compute, wgpu::SamplerBindingType::Comparison),
+            ]);
         }
         let march_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Ray Fog March BGL"),
@@ -676,6 +744,7 @@ impl RayFogPass {
         Self {
             settings,
             reach,
+            media_reach: None,
             input: helio_frame_api::color::SCENE_COLOR,
             alias: None,
             format,
@@ -703,7 +772,7 @@ impl RayFogPass {
             resolved: buffer(
                 device,
                 "Ray Fog Resolved",
-                2336,
+                RESOLVED_BYTES,
                 wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             ),
             temporal_params: buffer(device, "Ray Fog Temporal Params", 16, uniform_usage),
@@ -716,7 +785,7 @@ impl RayFogPass {
             ),
             fallback_matrices: buffer(device, "Ray Fog No Shadow Matrices", 96, storage),
             fallback_global: buffer(device, "Ray Fog No Global Row", 64, storage),
-            fallback_volumes: buffer(device, "Ray Fog No Volume Row", 144, storage),
+            fallback_volumes: buffer(device, "Ray Fog No Volume Row", 160, storage),
             fallback_wind: buffer(device, "Ray Fog No Wind", 48, storage),
             no_stats: buffer(
                 device,
@@ -742,7 +811,20 @@ impl RayFogPass {
             previous_origin: None,
             time: 0.0,
             frame: 0,
+            volumes_dropped: 0,
+            volume_rows_full: false,
         }
+    }
+
+    fn reads_maps(&self) -> bool {
+        self.reach.reads_maps(&self.settings)
+    }
+
+    /// Keeps the sun's cascades reaching the march's distance while there is
+    /// fog to march: it samples them in mid-air, against the sky too.
+    pub fn with_media_reach(mut self, reader: helio_light_api::MediaReach) -> Self {
+        self.media_reach = Some(reader);
+        self
     }
 
     /// The colour image ray fog is added to, and what it aliases (the colour chain's).
@@ -804,23 +886,24 @@ impl RayFogPass {
         Some(([w, h], out))
     }
 
-    /// The resolve step's answer (`global_row, sun_count, sun_a, sun_b, volumes, dropped`), for tests and tools.
-    pub fn capture_resolved(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<[u32; 6]> {
+    /// The resolve step's answer (`global_row, sun_count, sun_a, sun_b, volumes marched,
+    /// suns dropped, volumes dropped`), for tests and tools.
+    pub fn capture_resolved(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<[u32; 7]> {
         let readback = buffer(
             device,
             "Ray Fog Resolved Readback",
-            2336,
+            RESOLVED_BYTES,
             wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         );
         let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.resolved, 0, &readback, 0, 2336);
+        encoder.copy_buffer_to_buffer(&self.resolved, 0, &readback, 0, RESOLVED_BYTES);
         queue.submit([encoder.finish()]);
         readback
             .slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
         let data = readback.slice(..).get_mapped_range().ok()?;
-        let words: &[u32] = bytemuck::cast_slice(&data[..24]);
+        let words: &[u32] = bytemuck::cast_slice(&data[..28]);
         Some(std::array::from_fn(|i| words[i]))
     }
 
@@ -914,8 +997,15 @@ impl RenderPass for RayFogPass {
         _ctx: &PrepareContext,
         demands: &mut helio_core::FrameDemands,
     ) {
-        // Untraced, shafts are cut by the sun's shadow maps.
-        if !self.quiet && matches!(self.reach, LightReach::Maps) {
+        let maps = !self.quiet && self.reads_maps();
+        if let Some(reader) = &self.media_reach {
+            reader.set(if maps {
+                self.settings.max_distance
+            } else {
+                0.0
+            });
+        }
+        if maps {
             demands.demand(helio_light_api::SUN_SHADOW_MAPS);
         }
     }
@@ -925,18 +1015,16 @@ impl RenderPass for RayFogPass {
         if let Some(alias) = self.alias {
             builder.read(alias);
         }
-        match &self.reach {
-            LightReach::Maps => {
-                builder.read_optional(helio_light_api::SHADOW_ATLAS);
-                builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
-                builder.read_optional(helio_light_api::SHADOW_MATRICES);
-            }
-            LightReach::Rays { .. } => {
-                helio_mesh_api::RayOccluders::declare(builder);
-                builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
-                builder.read_optional(helio_light_api::SUN_OCCLUSION_PAGES);
-                builder.read_optional(helio_light_api::SUN_OCCLUSION_FRAME);
-            }
+        if let LightReach::Rays { .. } = &self.reach {
+            helio_mesh_api::RayOccluders::declare(builder);
+            builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
+            builder.read_optional(helio_light_api::SUN_OCCLUSION_PAGES);
+            builder.read_optional(helio_light_api::SUN_OCCLUSION_FRAME);
+        }
+        if self.reads_maps() {
+            builder.read_optional(helio_light_api::SHADOW_ATLAS);
+            builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
+            builder.read_optional(helio_light_api::SHADOW_MATRICES);
         }
         builder.write_color_raw(RAY_FOGGED_HDR, self.format, ResourceSize::MatchSurface);
         // While quiet, the input's view is published as the output.
@@ -954,6 +1042,10 @@ impl RenderPass for RayFogPass {
             live |= rows.is_some_and(|handle| liveness.maybe_live(handle));
         }
         self.quiet = !live && !self.live_last_frame && debug_view_of(self.debug_mode) == 0;
+        if self.quiet {
+            self.volumes_dropped = 0;
+            self.volume_rows_full = false;
+        }
         self.live_last_frame = live;
         self.time += ctx.delta_time.max(0.0);
         Ok(())
@@ -967,6 +1059,10 @@ impl RenderPass for RayFogPass {
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
         // The pass records its own passes on the graphics stream.
         None
+    }
+
+    fn diagnostics(&self) -> Option<String> {
+        volume_warning(self.volumes_dropped, self.volume_rows_full)
     }
 
     fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
@@ -1013,7 +1109,7 @@ impl RenderPass for RayFogPass {
         self.previous_view_proj = Some(cam.view_proj);
         self.frame = self.frame.wrapping_add(1);
 
-        if matches!(self.reach, LightReach::Maps) && !self.fallback_shadow_cleared {
+        if self.reads_maps() && !self.fallback_shadow_cleared {
             let mut cmds = ctx.graphics_cmds();
             let _clear = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Ray Fog Empty Shadow Atlas clear"),
@@ -1041,20 +1137,33 @@ impl RenderPass for RayFogPass {
         let read_idx = 1 - write_idx;
 
         // Statistics: the GPU's counters, and what the CPU knows.
-        let (stats_buffer, slots, rays_cut_slot) = match ctx.stats() {
+        let maps_read = self.reads_maps();
+        let (stats_buffer, slots, rays_cut_slot, volume_slots) = match ctx.stats() {
             Some(stats) => {
                 stats.add_named(STAT_GRID, u64::from(low[0]) * u64::from(low[1]));
+                if maps_read {
+                    stats.add_named(STAT_PROVIDER_MAPS, 1);
+                }
+                if matches!(self.reach, LightReach::Rays { .. }) {
+                    stats.add_named(STAT_PROVIDER_RAYS, 1);
+                }
+                let latest = stats.latest();
+                self.volumes_dropped = latest.get(STAT_VOLUMES_DROPPED).unwrap_or(0);
+                self.volume_rows_full = latest.get(STAT_VOLUMES_FULL).unwrap_or(0) > 0;
                 (
                     stats.buffer().clone(),
                     [STAT_PIXELS, STAT_TAPS, STAT_TAPS_CUT, STAT_CAP_HITS]
                         .map(|name| stats.slot(name).index()),
                     stats.slot(STAT_RAYS_CUT).index(),
+                    [STAT_VOLUMES, STAT_VOLUMES_DROPPED, STAT_VOLUMES_FULL]
+                        .map(|name| stats.slot(name).index()),
                 )
             }
             None => (
                 self.no_stats.clone(),
                 [helio_core::stats::CAPACITY - 1; 4],
                 helio_core::stats::CAPACITY - 1,
+                [helio_core::stats::CAPACITY - 1; 3],
             ),
         };
 
@@ -1075,6 +1184,10 @@ impl RenderPass for RayFogPass {
             time: self.time,
             rays_cut_slot,
             max_distance: self.settings.max_distance,
+            shaft_cap: self.settings.shaft_cap,
+            volumes_slot: volume_slots[0],
+            dropped_slot: volume_slots[1],
+            full_slot: volume_slots[2],
         };
         ctx.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -1109,30 +1222,11 @@ impl RenderPass for RayFogPass {
         let volume_rows = scene(RAY_FOG_VOLUMES, &self.fallback_volumes);
         let wind = scene(RAY_FOG_WIND, &self.fallback_wind);
 
-        // What cuts the light: bindings 3 to 5 (6 is the maps' sampler), as the
-        // layout has them, and the traced scene's own group.
-        let (reach_buffers, reach_views, occluders) = match &self.reach {
-            LightReach::Maps => {
-                let view = |name| {
-                    registry
-                        .get(ResourceKey::new(name))
-                        .unwrap_or(&self.fallback_shadow)
-                };
-                let matrices = registry
-                    .get::<helio_light_api::ShadowMatricesFrameData<'_>>(
-                        helio_light_api::shadow_matrices(),
-                    )
-                    .map(|s| s.shadow_matrices)
-                    .unwrap_or(&self.fallback_matrices);
-                (
-                    vec![(3, matrices)],
-                    vec![
-                        (4, view(helio_light_api::SHADOW_ATLAS)),
-                        (5, view(helio_light_api::STATIC_SHADOW_ATLAS)),
-                    ],
-                    None,
-                )
-            }
+        // What the rays read: bindings 3 to 5 and the traced scene's own group.
+        let mut reach_buffers = Vec::new();
+        let mut reach_views = Vec::new();
+        let occluders = match &self.reach {
+            LightReach::Maps => None,
             LightReach::Rays {
                 occluders,
                 no_sun_occlusion,
@@ -1149,13 +1243,30 @@ impl RenderPass for RayFogPass {
                         &no_sun_occlusion.2,
                     ),
                 };
-                (
-                    vec![(3, frame), (5, pages)],
-                    vec![(4, maps)],
-                    Some(occluders.bind_group(ctx)),
-                )
+                reach_buffers.extend([(3, frame), (5, pages)]);
+                reach_views.push((4, maps));
+                Some(occluders.bind_group(ctx))
             }
         };
+        // The sun's matrices and the two atlases, where the march reads them.
+        if self.reads_maps() {
+            let view = |name| {
+                registry
+                    .get(ResourceKey::new(name))
+                    .unwrap_or(&self.fallback_shadow)
+            };
+            let matrices = registry
+                .get::<helio_light_api::ShadowMatricesFrameData<'_>>(
+                    helio_light_api::shadow_matrices(),
+                )
+                .map(|s| s.shadow_matrices)
+                .unwrap_or(&self.fallback_matrices);
+            reach_buffers.push((18, matrices));
+            reach_views.extend([
+                (19, view(helio_light_api::SHADOW_ATLAS)),
+                (20, view(helio_light_api::STATIC_SHADOW_ATLAS)),
+            ]);
+        }
         let mut buffers = vec![
             (0, ctx.camera),
             (1, &self.globals),
@@ -1185,9 +1296,9 @@ impl RenderPass for RayFogPass {
                 binding: 12,
                 resource: wgpu::BindingResource::Sampler(&self.repeat_sampler),
             }];
-            if matches!(self.reach, LightReach::Maps) {
+            if self.reads_maps() {
                 entries.push(wgpu::BindGroupEntry {
-                    binding: 6,
+                    binding: 21,
                     resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
                 });
             }

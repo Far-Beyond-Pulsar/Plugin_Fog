@@ -1,7 +1,8 @@
 // Ray fog's light past the frame's meshes, by one ray (`//!use
 // ray_fog_light_reach`, with `helio_mesh_api::RayOccluders` at group 1, `//!use
-// light_rays`, `//!use mesh_ray_occlusion` and `//!use sun_occlusion`): no
-// shadow map is read.
+// light_rays`, `//!use mesh_ray_occlusion` and `//!use sun_occlusion`), and for
+// the sun past what `//!use ray_fog_map_reach` holds: nothing, unless the
+// project asks for the maps (`RayFogSettings::sun_maps`).
 @group(0) @binding(3) var<uniform> sun_occlusion_frame: SunOcclusionFrame;
 @group(0) @binding(4) var sun_occlusion_maps: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> sun_occlusion_pages: array<u32>;
@@ -23,8 +24,11 @@ fn light_reach(light: GpuLight, p: vec3<f32>) -> vec3<f32> {
         through = past.through;
         rays_cut += u32(past.cut);
     }
-    if light_is_sun(light) && sun_occlusion_frame.info.x > 0.0 && any(through > vec3<f32>(0.0)) {
-        through *= sun_occlusion_point(from_eye, max(length(from_eye) * 0.02, 0.25));
+    if light_is_sun(light) && any(through > vec3<f32>(0.0)) {
+        if sun_occlusion_frame.info.x > 0.0 {
+            through *= sun_occlusion_point(from_eye, max(length(from_eye) * 0.02, 0.25));
+        }
+        through *= map_reach(light, p);
     }
     return through;
 }

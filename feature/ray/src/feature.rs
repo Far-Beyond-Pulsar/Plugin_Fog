@@ -27,14 +27,15 @@ impl Feature for RayFogFeature {
         // On non-RT GPUs, ray fog marches sun and local-light shafts against the
         // shadow atlas, so demand it only when hardware ray queries are unavailable.
         // On ray-query GPUs, ray fog traces the frame's meshes and reads the
-        // terrain's sun-occlusion pages without forcing the 160 MiB shadow atlas onto the ray tier.
+        // terrain's sun-occlusion pages without forcing the 160 MiB shadow atlas onto the
+        // ray tier, unless the project asks for the maps (`sun_maps`, or `sun_visibility`).
         registrar.prepare(std::sync::Arc::new(|env| {
             let settings = env.setting::<RayFogSettings>().copied().unwrap_or_default();
-            if settings.enabled && !helio_feature_api::ray_queries_supported(env) {
+            if settings.enabled
+                && settings.reads_maps(helio_feature_api::ray_queries_supported(env))
+            {
                 let demand = env.shared(helio_light_api::ShadowAtlasDemand::default);
                 demand.request();
-                // The march samples the sun's maps this far, against the sky too.
-                demand.cover_media(settings.max_distance);
             }
         }));
         registrar.node(
@@ -50,13 +51,18 @@ impl Feature for RayFogFeature {
                     }
                     let input = color::current(build.env);
                     let alias = color::alias(build.env);
+                    let ray_queries = helio_feature_api::ray_queries_supported(build.env);
                     let format = build.env.scene_format();
-                    let pass = if helio_feature_api::ray_queries_supported(build.env) {
+                    let mut pass = if settings.marches_with_rays(ray_queries) {
                         RayFogPass::traced(build.env.device, build.env.queue, format, settings)
                     } else {
                         RayFogPass::new(build.env.device, format, settings)
                     }
                     .with_color_input(input, alias);
+                    if settings.reads_maps(ray_queries) {
+                        let demand = build.env.shared(helio_light_api::ShadowAtlasDemand::default);
+                        pass = pass.with_media_reach(demand.media_reader());
+                    }
                     build.graph.add_pass(Box::new(pass));
                     color::advance_aliasing(build.env, RAY_FOGGED_HDR, input);
                     Ok(())

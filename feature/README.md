@@ -105,6 +105,23 @@ effective HG phase, not multiple scattering. Sky/indirect illumination and
 IES/gobo sampling are not added. Each pass instance handles one view (camera
 slot zero); stereo views need separate pass instances/outputs.
 
+## Ray fog: the sun's maps on the ray tier
+
+With ray queries, ray fog tests the acceleration structure, which holds no stored
+foliage. `ray_fog.sun_maps` (off by default) also compares lit sun samples against
+the sun's shadow maps, which do. It builds the shadow atlas; see
+`.agents/RAY_FOG_PLAN.md` in Pulsar-Native for the cost and what it misses.
+
+## Ray fog: volumes, presets and limits
+
+A view marches at most 64 volumes: those its rays can cross, the nearest to the
+camera first (the denser at the same distance). The rest are counted
+(`ray_fog.volumes_dropped`) and listed in the Problems panel. At most 1024 volume
+rows of a level are considered. A volume's `quality_bias` (0.5 to 2) scales its
+steps. The `ray_fog.preset` choice (Low, Medium, High) sets resolution and steps
+together; `sun_visibility = maps` marches the shadow maps on any device;
+`shaft_cap` (0: off) is a ceiling over every component's brightness.
+
 ## Validation
 
 Run `cargo test -p helio-pass-volumetric-fog --offline` from the Helio workspace.

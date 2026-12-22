@@ -63,6 +63,10 @@ pub struct FogCompositePass {
     /// neutral and compositing is the identity. VolumetricFogPass still
     /// integrates the frame after a medium disappears, hence both frames.
     fog_quiet: bool,
+    /// Asks the sun's cascades to reach the fog's distance while there is fog:
+    /// the froxels are lit in mid-air past the farthest surface, and a sample
+    /// outside its cascade reads as lit.
+    media_reach: Option<(helio_light_api::MediaReach, f32)>,
 }
 
 impl FogCompositePass {
@@ -210,12 +214,19 @@ impl FogCompositePass {
             local_media: helio_core::SceneBufferLiveness::default(),
             medium_last_frame: true,
             fog_quiet: false,
+            media_reach: None,
         }
     }
 
     /// Select the opaque scene-linear image to fog. Defaults to `pre_aa`.
     pub fn with_color_input(mut self, key: &'static str) -> Self {
         self.input = key;
+        self
+    }
+
+    /// Keeps the sun's cascades reaching `metres` while the fog can hold a medium.
+    pub fn with_media_reach(mut self, reader: helio_light_api::MediaReach, metres: f32) -> Self {
+        self.media_reach = Some((reader, metres));
         self
     }
 
@@ -252,6 +263,9 @@ impl RenderPass for FogCompositePass {
         _ctx: &helio_core::PrepareContext,
         demands: &mut helio_core::FrameDemands,
     ) {
+        if let Some((reader, metres)) = &self.media_reach {
+            reader.set(if self.fog_quiet { 0.0 } else { *metres });
+        }
         // The fog lights its media through the shadow maps.
         if !self.fog_quiet {
             demands.demand(helio_light_api::SUN_SHADOW_MAPS);

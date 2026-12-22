@@ -99,10 +99,11 @@ const LIGHT_COUNT_OFFSET: u64 = 4;
 /// shafts cut by the shadow maps.
 pub fn shader_source() -> String {
     format!(
-        "{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}",
         shared_source(),
         helio_light_api::SHADOW_ATLAS_SNIPPET.source,
         helio_light_api::SHADOW_LOOKUP_SNIPPET.source,
+        helio_light_api::SHADOW_VISIBILITY_SNIPPET.source,
         include_str!("../shaders/shaft_maps.wgsl"),
     )
 }
@@ -1570,6 +1571,14 @@ mod light_bound_tests {
             "const FOG_MAX_FROXEL_LIGHTS: u32 = {FOG_MAX_FROXEL_LIGHTS}u;"
         )));
         assert!(source.contains("min(light_count(), FOG_MAX_FROXEL_LIGHTS)"));
+    }
+
+    #[test]
+    fn the_fog_reads_the_shadow_maps_through_the_lights_snippet_only() {
+        let source = include_str!("../shaders/shaft_maps.wgsl");
+        assert!(source.contains("shadow_map_lit("));
+        // A comparison of its own would be a second copy of the lookup.
+        assert!(!source.contains("budget_compare("));
     }
 
     #[test]

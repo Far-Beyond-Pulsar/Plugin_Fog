@@ -16,6 +16,7 @@ fn the_shader_bounds_are_the_crates() {
     for (name, value) in [
         ("MAX_GLOBAL_ROWS", MAX_GLOBAL_ROWS),
         ("MAX_VOLUMES", MAX_VOLUMES),
+        ("MAX_SCENE_VOLUMES", MAX_SCENE_VOLUMES),
         ("MAX_PIXEL_VOLUMES", MAX_PIXEL_VOLUMES),
         ("MAX_VOLUME_LIGHTS", MAX_VOLUME_LIGHTS),
         ("MAX_SUNS", MAX_SUNS),
@@ -53,7 +54,7 @@ fn every_loop_is_bounded_by_a_constant() {
 #[test]
 fn rows_have_the_documented_sizes() {
     assert_eq!(std::mem::size_of::<RayFogRow>(), 16 * 4);
-    assert_eq!(std::mem::size_of::<RayFogVolumeRow>(), 36 * 4);
+    assert_eq!(std::mem::size_of::<RayFogVolumeRow>(), 40 * 4);
     assert!(MARCH_SHADER.contains("struct GlobalRow") && MARCH_SHADER.contains("struct VolumeRow"));
 }
 
@@ -270,11 +271,35 @@ fn the_traced_march_validates_on_both_binding_tiers() {
             mode,
             max_textures: 4,
         };
-        validates(
-            &crate::pass::march_rt_source(binding),
-            &RayFogPass::march_rt_snippets(),
-        );
+        for sun_maps in [false, true] {
+            validates(
+                &crate::pass::march_rt_source(binding),
+                &RayFogPass::march_rt_snippets(sun_maps),
+            );
+        }
     }
+}
+
+/// Casters outside the acceleration structure (stored foliage) reach the ray
+/// tier's fog only through the sun's maps: off by default, and when on, a sun
+/// sample is compared against them after the rays, never instead of them.
+#[test]
+fn the_ray_tier_reads_the_sun_maps_only_when_asked() {
+    assert!(!crate::RayFogSettings::default().sun_maps);
+    let source = crate::pass::march_rt_source(helio_mats::MaterialBindingConfig {
+        mode: helio_mats::MaterialBindingMode::Expanded,
+        max_textures: 16,
+    });
+    let march = |sun_maps| {
+        helio_core::shader::resolve_with(&source, &RayFogPass::march_rt_snippets(sun_maps))
+            .into_owned()
+    };
+    assert!(!march(false).contains("var shadow_atlas"));
+    let on = march(true);
+    let traced = on.find("mesh_ray_through(ray").expect("the ray");
+    let maps = on.find("through *= map_reach(light, p)").expect("the maps");
+    assert!(traced < maps);
+    assert!(on.contains("shadow_map_lit(shadow_atlas, static_shadow_atlas"));
 }
 
 #[test]
@@ -284,4 +309,82 @@ fn the_default_rows_are_off_the_picture_until_a_component_says_otherwise() {
     assert_eq!(zero.active, 0);
     let volume: RayFogVolumeRow = bytemuck::Zeroable::zeroed();
     assert_eq!(volume.enabled, 0);
+}
+
+#[test]
+fn the_quality_bias_scales_a_volumes_steps() {
+    // Unset and 1 are today's steps.
+    for steps in [6, 8, 16] {
+        assert_eq!(volume_steps(steps, 0.0), steps);
+        assert_eq!(volume_steps(steps, 1.0), steps);
+    }
+    assert_eq!(volume_steps(8, 0.5), 4);
+    assert_eq!(volume_steps(16, 2.0), MAX_STEPS);
+    assert_eq!(volume_steps(16, 9.0), MAX_STEPS);
+    assert_eq!(volume_steps(16, 0.01), 8);
+    assert!(MARCH_SHADER.contains("volume_steps(vol_steps, row.quality.x)"));
+}
+
+#[test]
+fn a_preset_is_data_its_settings_follow() {
+    use helio_settings::{Value, HostValues};
+    let groups = [&RAY_FOG];
+    let resolve = |stored: &[(&str, &str)]| {
+        let stored = |_: &str, key: &str| {
+            stored.iter().find(|(k, _)| *k == key).map(|(_, v)| Value::Text(v.to_string().into()))
+        };
+        let values = HostValues { groups: &groups, stored: &stored };
+        assert_eq!(values.faults(), Vec::<String>::new());
+        RayFogSettings::from_settings(&values.resolve(&RAY_FOG))
+    };
+    // Nothing stored: what the engine had before there were presets.
+    let default = RayFogSettings::default();
+    assert_eq!((default.divisor, default.steps, default.shaft_cap), (4, 16, 0.0));
+    assert_eq!(default.sun_visibility, SunVisibility::Auto);
+    assert_eq!(resolve(&[]), default);
+    // A project's own values stay its own until it picks a preset.
+    let own = resolve(&[("resolution", "half"), ("steps", "32")]);
+    assert_eq!((own.divisor, own.steps), (2, 32));
+    for (preset, divisor, steps) in [("low", 4, 8), ("medium", 4, 16), ("high", 3, 24)] {
+        let s = resolve(&[("preset", preset), ("resolution", "half"), ("steps", "32")]);
+        assert_eq!((s.divisor, s.steps), (divisor, steps), "{preset}");
+    }
+}
+
+#[test]
+fn sun_visibility_decides_between_rays_and_maps() {
+    let auto = RayFogSettings::default();
+    assert!(auto.marches_with_rays(true) && !auto.reads_maps(true));
+    assert!(!auto.marches_with_rays(false) && auto.reads_maps(false));
+    let with_maps = RayFogSettings { sun_maps: true, ..auto };
+    assert!(with_maps.marches_with_rays(true) && with_maps.reads_maps(true));
+    let maps = RayFogSettings { sun_visibility: SunVisibility::Maps, ..auto };
+    assert!(!maps.marches_with_rays(true) && maps.reads_maps(true));
+}
+
+#[test]
+fn dropped_volumes_are_reported() {
+    use crate::pass::volume_warning;
+    assert_eq!(volume_warning(0, false), None);
+    let over = volume_warning(12, false).expect("reported");
+    assert!(over.starts_with("WARNING:") && over.contains("12") && over.contains("nearest"), "{over}");
+    assert!(volume_warning(0, true).expect("reported").contains("1024"));
+    assert!(volume_warning(3, true).unwrap().contains("1024"));
+}
+
+#[test]
+fn the_resolved_buffer_is_the_shaders_struct() {
+    let module = naga::front::wgsl::parse_str(
+        helio_core::shader::resolve_with(MARCH_SHADER, &crate::RayFogPass::march_snippets()).as_ref(),
+    )
+    .unwrap();
+    let size = module
+        .types
+        .iter()
+        .find_map(|(_, ty)| match ty.inner {
+            naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("Resolved") => Some(span),
+            _ => None,
+        })
+        .expect("Resolved");
+    assert_eq!(u64::from(size), crate::pass::RESOLVED_BYTES);
 }
