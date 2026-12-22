@@ -89,6 +89,12 @@ const FMT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const ACTIVE_MEDIA_HEADER_BYTES: u64 = (32 + 64 * 2) * 4;
 /// Stride of a `"scene_lights"` row (the lights' `GpuLight`).
 const LIGHT_ROW_BYTES: u64 = helio_light_api::GPU_LIGHT_BYTES as u64;
+/// The most lights a froxel reads when more than its cluster holds (64) reach
+/// it: the first of the frame's fog lights in row order. Far past any authored
+/// scene; a frame that has more is reported by the pass's diagnostics.
+pub const FOG_MAX_FROXEL_LIGHTS: u32 = 4096;
+/// Byte offset of `ActiveMedia::light_count`.
+const LIGHT_COUNT_OFFSET: u64 = 4;
 /// The volumetric fog shader with the snippets it reads ahead of it, its
 /// shafts cut by the shadow maps.
 pub fn shader_source() -> String {
@@ -230,6 +236,9 @@ pub struct VolumetricFogPass {
     shadow_sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
     active_media_buf: wgpu::Buffer,
+    /// The frame's fog light count, read back while the list can exceed
+    /// [`FOG_MAX_FROXEL_LIGHTS`].
+    light_count: LightCountReadback,
     resolved_fog_buf: wgpu::Buffer,
     indirect_buf: wgpu::Buffer,
     clusters_buf: wgpu::Buffer,
@@ -703,7 +712,7 @@ impl VolumetricFogPass {
         let active_media_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Fog Active Volume and Light Indices"),
             size: ACTIVE_MEDIA_HEADER_BYTES + 256 * 4,
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let empty_storage = |label, size| {
@@ -785,6 +794,7 @@ impl VolumetricFogPass {
             fallback_local,
             fallback_settings,
             active_media_buf,
+            light_count: LightCountReadback::default(),
             fallback_lights,
             fallback_shadow,
             fallback_shadow_cleared: false,
@@ -964,6 +974,10 @@ impl RenderPass for VolumetricFogPass {
         false
     }
 
+    fn diagnostics(&self) -> Option<String> {
+        light_cut_warning(self.light_count.count)
+    }
+
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         self.frame = ctx.frame_num as u32;
         self.time += ctx.delta_time.max(0.0);
@@ -1008,7 +1022,7 @@ impl RenderPass for VolumetricFogPass {
             self.active_media_buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Fog Active Volume and Light Indices"),
                 size: required.next_power_of_two(),
-                usage: wgpu::BufferUsages::STORAGE,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             // Every group binding the old buffer, and its persistent history
@@ -1019,6 +1033,13 @@ impl RenderPass for VolumetricFogPass {
             self.classify_bg = None;
             self.history_valid = false;
         }
+        // The list can only be cut when it has room for more than the bound.
+        let slots = (self.active_media_buf.size() - ACTIVE_MEDIA_HEADER_BYTES) / 4;
+        self.light_count.update(
+            ctx.device,
+            ctx.queue,
+            (slots > u64::from(FOG_MAX_FROXEL_LIGHTS)).then_some(&self.active_media_buf),
+        );
         let prev_jitter = self.previous_camera.map_or(
             [
                 ctx.camera_data.jitter_frame[0],
@@ -1476,6 +1497,86 @@ impl RenderPass for VolumetricFogPass {
         self.history_valid = true;
 
         Ok(())
+    }
+}
+
+/// Reads `ActiveMedia::light_count` of the previous frame without waiting.
+#[derive(Default)]
+struct LightCountReadback {
+    staging: Option<wgpu::Buffer>,
+    done: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
+    in_flight: bool,
+    count: u32,
+}
+
+impl LightCountReadback {
+    fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, media: Option<&wgpu::Buffer>) {
+        if self.in_flight {
+            let finished = self.done.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let Some(ok) = finished else {
+                return;
+            };
+            self.in_flight = false;
+            if let (true, Some(staging)) = (ok, self.staging.as_ref()) {
+                if let Ok(data) = staging.slice(..).get_mapped_range() {
+                    self.count = bytemuck::pod_read_unaligned(&data[..4]);
+                }
+                staging.unmap();
+            }
+        }
+        let Some(media) = media else {
+            self.count = 0;
+            return;
+        };
+        let staging = self.staging.get_or_insert_with(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Fog Light Count Readback"),
+                size: 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(media, LIGHT_COUNT_OFFSET, staging, 0, 4);
+        queue.submit([encoder.finish()]);
+        let done = self.done.clone();
+        staging
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.is_ok());
+            });
+        self.in_flight = true;
+    }
+}
+
+/// The report of a frame whose fog lights exceed what a crowded froxel reads.
+fn light_cut_warning(count: u32) -> Option<String> {
+    (count > FOG_MAX_FROXEL_LIGHTS).then(|| {
+        format!(
+            "WARNING: a crowded fog cell reads only the first {FOG_MAX_FROXEL_LIGHTS} fog lights. \
+             {count} lights scatter in the fog; turn off fog light on some of them."
+        )
+    })
+}
+
+#[cfg(test)]
+mod light_bound_tests {
+    use super::*;
+
+    #[test]
+    fn the_froxel_light_bound_is_the_shader_s() {
+        let source = include_str!("../shaders/volumetric_fog.wgsl");
+        assert!(source.contains(&format!(
+            "const FOG_MAX_FROXEL_LIGHTS: u32 = {FOG_MAX_FROXEL_LIGHTS}u;"
+        )));
+        assert!(source.contains("min(light_count(), FOG_MAX_FROXEL_LIGHTS)"));
+    }
+
+    #[test]
+    fn a_cut_light_list_is_reported_and_only_then() {
+        assert_eq!(light_cut_warning(FOG_MAX_FROXEL_LIGHTS), None);
+        let warning = light_cut_warning(FOG_MAX_FROXEL_LIGHTS + 1).expect("reported");
+        assert!(warning.starts_with("WARNING:"), "{warning}");
     }
 }
 

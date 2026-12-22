@@ -68,6 +68,8 @@ const STAT_TAPS: &str = "ray_fog.taps";
 const STAT_TAPS_CUT: &str = "ray_fog.taps_cut";
 const STAT_CAP_HITS: &str = "ray_fog.cap_hits";
 const STAT_GRID: &str = "ray_fog.grid_pixels";
+/// Traced lights' rays stopped at their candidate bounds.
+const STAT_RAYS_CUT: &str = "ray_fog.rays_cut";
 
 const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
@@ -88,7 +90,9 @@ struct Globals {
     local_lights: u32,
     flutter: f32,
     time: f32,
-    _pad: [f32; 2],
+    rays_cut_slot: u32,
+    /// `RayFogSettings::max_distance`: no medium is marched past it.
+    max_distance: f32,
 }
 
 /// The temporal shader's `TemporalParams` (16 bytes).
@@ -1037,16 +1041,21 @@ impl RenderPass for RayFogPass {
         let read_idx = 1 - write_idx;
 
         // Statistics: the GPU's counters, and what the CPU knows.
-        let (stats_buffer, slots) = match ctx.stats() {
+        let (stats_buffer, slots, rays_cut_slot) = match ctx.stats() {
             Some(stats) => {
                 stats.add_named(STAT_GRID, u64::from(low[0]) * u64::from(low[1]));
                 (
                     stats.buffer().clone(),
                     [STAT_PIXELS, STAT_TAPS, STAT_TAPS_CUT, STAT_CAP_HITS]
                         .map(|name| stats.slot(name).index()),
+                    stats.slot(STAT_RAYS_CUT).index(),
                 )
             }
-            None => (self.no_stats.clone(), [helio_core::stats::CAPACITY - 1; 4]),
+            None => (
+                self.no_stats.clone(),
+                [helio_core::stats::CAPACITY - 1; 4],
+                helio_core::stats::CAPACITY - 1,
+            ),
         };
 
         let o = ctx.world_origin;
@@ -1064,7 +1073,8 @@ impl RenderPass for RayFogPass {
             local_lights: u32::from(self.settings.local_lights),
             flutter: self.settings.flutter,
             time: self.time,
-            _pad: [0.0; 2],
+            rays_cut_slot,
+            max_distance: self.settings.max_distance,
         };
         ctx.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));

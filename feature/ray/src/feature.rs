@@ -31,8 +31,10 @@ impl Feature for RayFogFeature {
         registrar.prepare(std::sync::Arc::new(|env| {
             let settings = env.setting::<RayFogSettings>().copied().unwrap_or_default();
             if settings.enabled && !helio_feature_api::ray_queries_supported(env) {
-                env.shared(helio_light_api::ShadowAtlasDemand::default)
-                    .request();
+                let demand = env.shared(helio_light_api::ShadowAtlasDemand::default);
+                demand.request();
+                // The march samples the sun's maps this far, against the sky too.
+                demand.cover_media(settings.max_distance);
             }
         }));
         registrar.node(
