@@ -216,8 +216,21 @@ fn ray_fog_rows_follow_the_authored_components() {
         assert!(row[3].abs() < 1e-3, "moved to the origin: {:?}", v.inv);
     }
 
+    // More volumes than a view marches all reach the pass, which picks among them.
+    for i in 0..100 {
+        let at_i = place(&mut scene, &format!("puff{i}"), at([i as f64, 0.0, 0.0]));
+        let puff = RayFogVolumeComponent { quality_bias: 2.0, ..Default::default() };
+        pulsar_world_registry::attach_value(&mut scene.world, at_i, puff).unwrap();
+    }
+    let out = join.run(&mut scene);
+    let rows = join.read::<Volume>(&out, "ray_fog_volumes");
+    assert_eq!(rows.len(), helio_pass_ray_fog::MAX_SCENE_VOLUMES as usize);
+    assert_eq!(rows.iter().filter(|row| row.enabled != 0).count(), 101);
+    assert_eq!(rows.iter().filter(|row| row.quality[0] == 2.0).count(), 100);
+
     // Removed: nothing left.
     attachments::detach(&mut scene.world, volume);
     let out = join.run(&mut scene);
-    assert_eq!(join.read::<Volume>(&out, "ray_fog_volumes")[0].enabled, 0);
+    let rows = join.read::<Volume>(&out, "ray_fog_volumes");
+    assert_eq!(rows.iter().filter(|row| row.enabled != 0).count(), 100);
 }

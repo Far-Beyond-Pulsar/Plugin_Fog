@@ -31,6 +31,7 @@
 
 const MAX_GLOBAL_ROWS: u32 = 8u;
 const MAX_VOLUMES: u32 = 64u;
+const MAX_SCENE_VOLUMES: u32 = 1024u;
 const MAX_PIXEL_VOLUMES: u32 = 8u;
 const MAX_VOLUME_LIGHTS: u32 = 8u;
 const MAX_SUNS: u32 = 2u;
@@ -68,6 +69,13 @@ struct RayFogGlobals {
     rays_cut_slot: u32,
     // The setting's farthest march, m: what the sun's cascades were asked to cover.
     max_distance: f32,
+    // The setting's ceiling over every brightness cap (0: none).
+    shaft_cap: f32,
+    // The stats counters: volumes marched, volumes dropped, and whether the
+    // volume rows are full (more may exist than were considered).
+    volumes_slot: u32,
+    dropped_slot: u32,
+    full_slot: u32,
 }
 
 struct GlobalRow {
@@ -107,6 +115,8 @@ struct VolumeRow {
     drift: vec4<f32>,
     // half extents in metres, w the detail.
     extent: vec4<f32>,
+    // x: the quality bias (0 is 1).
+    quality: vec4<f32>,
 }
 
 struct Resolved {
@@ -114,12 +124,14 @@ struct Resolved {
     sun_count: u32,
     sun_a: u32,
     sun_b: u32,
-    volumes_live: u32,
+    // The volumes this view marches (`volumes` lists their rows).
+    volume_count: u32,
     lights_dropped: u32,
-    _p0: u32,
+    volumes_dropped: u32,
     _p1: u32,
     vol_light_count: array<u32, 64>,
     vol_lights: array<u32, 512>,
+    volumes: array<u32, 64>,
 }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
@@ -195,21 +207,23 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         resolved.sun_b = b;
         resolved.lights_dropped = dropped;
     }
-    // One thread per volume: the local lights that reach it.
+    if lid == 2u {
+        pick_volumes();
+    }
+    storageBarrier();
+    // One thread per marched volume: the local lights that reach it.
     let v = lid;
     var count = 0u;
-    if v < arrayLength(&volume_rows) {
-        let row = volume_rows[v];
-        if row.enabled != 0u && row.lights != LIGHTS_SUN_ONLY {
-            let m = cross_inverse_columns(row.inv0.xyz, row.inv1.xyz, row.inv2.xyz);
-            let centre = m * (-vec3<f32>(row.inv0.w, row.inv1.w, row.inv2.w));
-            let radius = sqrt(dot(m[0], m[0]) + dot(m[1], m[1]) + dot(m[2], m[2]));
+    if v < resolved.volume_count {
+        let row = volume_rows[resolved.volumes[v]];
+        if row.lights != LIGHTS_SUN_ONLY {
+            let sphere = volume_sphere(row);
             for (var i = 0u; i < MAX_LIGHT_SCAN; i++) {
                 if i >= scan { break; }
                 let l = lights[i];
                 let local = l.light_type == LIGHT_POINT || l.light_type == LIGHT_SPOT;
                 if local && l.god_rays_enabled != 0u && l.color_intensity.w > 0.0
-                    && distance(l.position_range.xyz, centre) <= l.position_range.w + radius {
+                    && distance(l.position_range.xyz, sphere.xyz) <= l.position_range.w + sphere.w {
                     if count < MAX_VOLUME_LIGHTS {
                         resolved.vol_lights[v * MAX_VOLUME_LIGHTS + count] = i;
                         count++;
@@ -219,6 +233,100 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         }
     }
     resolved.vol_light_count[v] = count;
+}
+
+// A sphere around a volume (xyz centre, w radius), in the frame's space.
+fn volume_sphere(row: VolumeRow) -> vec4<f32> {
+    let m = cross_inverse_columns(row.inv0.xyz, row.inv1.xyz, row.inv2.xyz);
+    let centre = m * (-vec3<f32>(row.inv0.w, row.inv1.w, row.inv2.w));
+    return vec4<f32>(centre, sqrt(dot(m[0], m[0]) + dot(m[1], m[1]) + dot(m[2], m[2])));
+}
+
+// Whether any ray of the view can cross the sphere: outside none of the four
+// side planes (all through the eye, so what is behind the camera is outside).
+// The radius is widened a little: the rays are jittered within their pixel.
+fn sphere_in_view(sphere: vec4<f32>) -> bool {
+    let m = cameras[0].view_proj;
+    let x = vec4<f32>(m[0].x, m[1].x, m[2].x, m[3].x);
+    let y = vec4<f32>(m[0].y, m[1].y, m[2].y, m[3].y);
+    let w = vec4<f32>(m[0].w, m[1].w, m[2].w, m[3].w);
+    let radius = sphere.w * 1.02 + 0.1;
+    var planes = array<vec4<f32>, 4>(w + x, w - x, w + y, w - y);
+    for (var i = 0u; i < 4u; i++) {
+        let plane = planes[i];
+        if dot(plane.xyz, sphere.xyz) + plane.w < -radius * length(plane.xyz) { return false; }
+    }
+    return true;
+}
+
+// The volumes this view marches: those its rays can cross, and of more than
+// MAX_VOLUMES the nearest to the camera (from inside one the distance is 0),
+// the denser first at the same distance. Listed in row order, so with no more
+// than MAX_VOLUMES the march visits them as the rows lie.
+fn pick_volumes() {
+    var distances: array<f32, 64>;
+    var densities: array<f32, 64>;
+    var picked: array<u32, 64>;
+    var count = 0u;
+    var in_view = 0u;
+    let eye = cameras[0].position_near.xyz;
+    let rows = min(arrayLength(&volume_rows), MAX_SCENE_VOLUMES);
+    for (var r = 0u; r < MAX_SCENE_VOLUMES; r++) {
+        if r >= rows { break; }
+        if volume_rows[r].enabled == 0u { continue; }
+        let row = volume_rows[r];
+        let sphere = volume_sphere(row);
+        if !sphere_in_view(sphere) { continue; }
+        in_view++;
+        let d = max(distance(sphere.xyz, eye) - sphere.w, 0.0);
+        // Its place among the picked, best first.
+        var place = count;
+        for (var i = 0u; i < MAX_VOLUMES; i++) {
+            if i >= count { break; }
+            if d < distances[i] || (d == distances[i] && row.density > densities[i]) {
+                place = i;
+                break;
+            }
+        }
+        if place >= MAX_VOLUMES { continue; }
+        // The rest moves down; the last falls off a full list.
+        var end = min(count, MAX_VOLUMES - 1u);
+        for (var i = 0u; i < MAX_VOLUMES; i++) {
+            if end <= place { break; }
+            distances[end] = distances[end - 1u];
+            densities[end] = densities[end - 1u];
+            picked[end] = picked[end - 1u];
+            end--;
+        }
+        distances[place] = d;
+        densities[place] = row.density;
+        picked[place] = r;
+        count = min(count + 1u, MAX_VOLUMES);
+    }
+    // Back into row order.
+    for (var i = 1u; i < MAX_VOLUMES; i++) {
+        if i >= count { break; }
+        let row = picked[i];
+        var place = i;
+        for (var k = 0u; k < MAX_VOLUMES; k++) {
+            if place == 0u { break; }
+            if picked[place - 1u] <= row { break; }
+            picked[place] = picked[place - 1u];
+            place--;
+        }
+        picked[place] = row;
+    }
+    for (var i = 0u; i < MAX_VOLUMES; i++) {
+        if i >= count { break; }
+        resolved.volumes[i] = picked[i];
+    }
+    resolved.volume_count = count;
+    resolved.volumes_dropped = in_view - count;
+    atomicAdd(&stats[g.volumes_slot], count);
+    atomicAdd(&stats[g.dropped_slot], in_view - count);
+    if rows == MAX_SCENE_VOLUMES && volume_rows[MAX_SCENE_VOLUMES - 1u].enabled != 0u {
+        atomicAdd(&stats[g.full_slot], 1u);
+    }
 }
 
 // ── March helpers ────────────────────────────────────────────────────────────
@@ -436,7 +544,10 @@ fn add_light(light: GpuLight, p: vec3<f32>, weight: f32, aniso: f32, gain: vec3<
 struct RayFogMedium {
     // 0 the view's global row, 1 a volume.
     kind: u32,
+    // The medium's row.
     index: u32,
+    // A volume's place in the resolved list, where its lights are.
+    slot: u32,
     density: f32,
     anisotropy: f32,
     gain: vec3<f32>,
@@ -444,6 +555,19 @@ struct RayFogMedium {
     use_local: bool,
     shaft_cap: f32,
     wind: vec3<f32>,
+}
+
+// The knee's share `asked` for, under the setting's ceiling.
+fn limited_cap(asked: f32) -> f32 {
+    if g.shaft_cap > 0.0 { return min(asked, g.shaft_cap); }
+    return asked;
+}
+
+// A volume's steps: the view's volume steps times its quality bias
+// (`helio_pass_ray_fog::reference::volume_steps`).
+fn volume_steps(steps: u32, bias: f32) -> u32 {
+    let scale = select(1.0, clamp(bias, 0.5, 2.0), bias > 0.0);
+    return clamp(u32(f32(steps) * scale + 0.5), 1u, MAX_STEPS);
 }
 
 // Integrates the medium over [t0, t1] with `n` steps (at most MAX_STEPS).
@@ -463,7 +587,7 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
     if is_vol {
         vol = volume_rows[med.index];
         if med.use_local {
-            lights_n = min(resolved.vol_light_count[med.index], MAX_VOLUME_LIGHTS);
+            lights_n = min(resolved.vol_light_count[med.slot], MAX_VOLUME_LIGHTS);
         }
     }
     // The wind in the volume's axes, m/s.
@@ -485,7 +609,7 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
     var best_h = 1e30;
     for (var k = 0u; k < MAX_VOLUME_LIGHTS; k++) {
         if k >= lights_n { break; }
-        let li = resolved.vol_lights[med.index * MAX_VOLUME_LIGHTS + k];
+        let li = resolved.vol_lights[med.slot * MAX_VOLUME_LIGHTS + k];
         let l = lights[li];
         local_cap += local_reference(l, pixel_origin, pixel_dir, t0, t1) * cap_scale;
         // Equiangular sampling around the light the ray passes nearest.
@@ -551,7 +675,7 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
         }
         for (var k = 0u; k < MAX_VOLUME_LIGHTS; k++) {
             if k >= lights_n { break; }
-            add_light(lights[resolved.vol_lights[med.index * MAX_VOLUME_LIGHTS + k]], p, weight, med.anisotropy, med.gain, false);
+            add_light(lights[resolved.vol_lights[med.slot * MAX_VOLUME_LIGHTS + k]], p, weight, med.anisotropy, med.gain, false);
         }
     }
 }
@@ -635,13 +759,13 @@ fn march_pixel(px: vec2<u32>) {
 
     var global_row = resolved.global_row;
     let wind = level_wind[0].direction_speed.xyz * level_wind[0].direction_speed.w;
-    var shaft_cap = DEFAULT_SHAFT_CAP;
+    var shaft_cap = limited_cap(DEFAULT_SHAFT_CAP);
     var base_steps = clamp(g.steps, 4u, MAX_STEPS);
     var volumes_here = 0u;
 
     if global_row != NONE && arrayLength(&global_rows) > global_row {
         let row = global_rows[global_row];
-        shaft_cap = row.tint.w;
+        shaft_cap = limited_cap(row.tint.w);
         base_steps = clamp(select(g.steps, row.steps, row.steps != 0u), 4u, MAX_STEPS);
         var med: RayFogMedium;
         med.kind = 0u;
@@ -657,23 +781,21 @@ fn march_pixel(px: vec2<u32>) {
         integrate(med, NEAR_METRES, t1, base_steps, jitter);
     }
 
-    // Volumes the ray crosses, at most MAX_PIXEL_VOLUMES of them (the nearest in row order).
+    // Volumes the ray crosses, at most MAX_PIXEL_VOLUMES of the view's (the first in row order).
     var listed = 0u;
-    var idx: array<u32, 8>;
+    var slots: array<u32, 8>;
     var lo: array<f32, 8>;
     var hi: array<f32, 8>;
-    let rows = min(arrayLength(&volume_rows), MAX_VOLUMES);
+    let marched = min(resolved.volume_count, MAX_VOLUMES);
     for (var v = 0u; v < MAX_VOLUMES; v++) {
-        if v >= rows { break; }
-        // The flag alone first: a row is 144 bytes and most are empty.
-        if volume_rows[v].enabled == 0u { continue; }
-        let row = volume_rows[v];
+        if v >= marched { break; }
+        let row = volume_rows[resolved.volumes[v]];
         let asked = select(row.max_distance, 1e30, row.max_distance <= 0.0);
         let reach = min(t_surface, min(asked, g.max_distance));
         let span = volume_interval(row, eye, dir, NEAR_METRES, reach);
         if span.x < span.y {
             if listed < MAX_PIXEL_VOLUMES {
-                idx[listed] = v;
+                slots[listed] = v;
                 lo[listed] = span.x;
                 hi[listed] = span.y;
                 listed++;
@@ -683,10 +805,12 @@ fn march_pixel(px: vec2<u32>) {
     let vol_steps = clamp(base_steps / 2u, 6u, 16u);
     for (var j = 0u; j < MAX_PIXEL_VOLUMES; j++) {
         if j >= listed { break; }
-        let row = volume_rows[idx[j]];
+        let index = resolved.volumes[slots[j]];
+        let row = volume_rows[index];
         var med: RayFogMedium;
         med.kind = 1u;
-        med.index = idx[j];
+        med.index = index;
+        med.slot = slots[j];
         med.density = row.density;
         med.anisotropy = clamp(row.anisotropy, -0.95, 0.95);
         med.gain = row.tint.xyz * row.intensity;
@@ -694,7 +818,7 @@ fn march_pixel(px: vec2<u32>) {
         med.use_local = row.lights != LIGHTS_SUN_ONLY && g.local_lights != 0u;
         med.shaft_cap = shaft_cap;
         med.wind = wind;
-        integrate(med, lo[j], hi[j], vol_steps, fract(jitter + 0.37 * f32(j + 1u)));
+        integrate(med, lo[j], hi[j], volume_steps(vol_steps, row.quality.x), fract(jitter + 0.37 * f32(j + 1u)));
         volumes_here++;
     }
 

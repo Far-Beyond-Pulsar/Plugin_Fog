@@ -4,7 +4,10 @@
 //!
 //! Environment: `OUT` (directory, default `.`), `W`/`H` (default 1280x720),
 //! `CASE` = `canopy` (global ray fog under the sun), `local` (a volume around the spot
-//! light), `wispy` (the same volume in wisp mode), `empty` (ray fog on, no component).
+//! light), `wispy` (the same volume in wisp mode), `empty` (ray fog on, no component),
+//! `stress` (200 small volumes, more than a view marches). `BURST=1` (with `local`)
+//! then flickers the spot light, ends with it off and prints what is left of the beam
+//! one frame later (`ray_fog_burst_ghost`, a share of the lit mean).
 //! `RF=0` renders with the setting off, `NOFEATURE=1` without the feature at all,
 //! `DEBUG` = a debug mode (400..404), `FRAMES` (default 30).
 #![allow(clippy::too_many_arguments)]
@@ -35,6 +38,7 @@ fn env_flag(name: &str) -> bool {
 struct Built {
     scene_db: SceneDb,
     renderer: Renderer,
+    spot: Option<(pulsar_scenedb::Entity, helio_light_api::GpuLight)>,
 }
 
 /// The canopy: plates with gaps at a few heights and angles stand in for leaf cut-outs,
@@ -69,7 +73,8 @@ fn build(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32), c
     spawn_light(world, sun);
 
     let local = matches!(case, "local" | "wispy");
-    if local {
+    let mut lamp = None;
+    if local || case == "stress" {
         let mut spot = common::directional_light([0.0, -1.0, 0.0], [1.0, 0.85, 0.6], 4000.0);
         spot.light_type = helio_light_api::LightType::Spot as u32;
         spot.position_range = [0.0, 6.0, 0.0, 14.0];
@@ -77,7 +82,7 @@ fn build(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32), c
         spot.inner_angle = 0.93;
         spot.shadow_index = SHADOW_BASES[1];
         spot.god_rays_enabled = 1;
-        spawn_light(world, spot);
+        lamp = Some((spawn_light(world, spot), spot));
     }
 
     if matches!(case, "canopy") {
@@ -95,6 +100,16 @@ fn build(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32), c
         let e = world.spawn();
         world.insert(e, RayFogVolumeComponent::from(row));
     }
+    if case == "stress" {
+        // 200 small volumes in front of the camera and around the lamp's beam.
+        for i in 0..200 {
+            let at = Vec3::new((i % 10) as f32 * 1.4 - 6.3, 1.5 + (i % 3) as f32, 8.0 - (i / 10) as f32 * 1.2);
+            let mut row = RayFogVolumeRow::placed(at, Quat::IDENTITY, Vec3::splat(0.6));
+            row.lights = helio_pass_ray_fog::lights::LOCAL_ONLY;
+            let e = world.spawn();
+            world.insert(e, RayFogVolumeComponent::from(row));
+        }
+    }
     let ground_mat = spawn_material(world, make_material([0.35, 0.33, 0.28, 1.0], 0.9, 0.0, [0.0; 3], 0.0));
     let leaf_mat = spawn_material(world, make_material([0.12, 0.3, 0.08, 1.0], 0.8, 0.0, [0.0; 3], 0.0));
     let ground = spawn_mesh(world, plane_mesh([0.0, 0.0, 0.0], 60.0));
@@ -109,7 +124,7 @@ fn build(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32), c
     for ix in -14..=14 {
         for iz in -14..=14 {
             // Gaps: a third of the cells have no plate, the rest are tilted and jittered.
-            if rnd() < env_f32("SKIP", 0.55) || matches!(case, "local" | "wispy") || env_flag("NOPLATES") {
+            if rnd() < env_f32("SKIP", 0.55) || matches!(case, "local" | "wispy" | "stress") || env_flag("NOPLATES") {
                 continue;
             }
             let pos = Vec3::new(ix as f32 * 1.6 + rnd() * 0.5, 9.0 + rnd() * 3.0, iz as f32 * 1.6 + rnd() * 0.5);
@@ -118,7 +133,7 @@ fn build(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32), c
         }
     }
 
-    Built { scene_db, renderer }
+    Built { scene_db, renderer, spot: lamp }
 }
 
 fn main() {
@@ -128,7 +143,7 @@ fn main() {
     let case = std::env::var("CASE").unwrap_or_else(|_| "canopy".into());
     let (device, queue) = headless_gpu();
     // `LOOKUP`: from under the canopy toward the sun, through the gaps.
-    let (eye, look) = if matches!(case.as_str(), "local" | "wispy") {
+    let (eye, look) = if matches!(case.as_str(), "local" | "wispy" | "stress") {
         (Vec3::new(2.0, 2.4, 14.0), Vec3::new(-0.1, 0.05, -1.0))
     } else if env_flag("LOOKUP") {
         (Vec3::new(-1.0, 1.6, 4.0), Vec3::new(0.35, 0.9, 0.25).normalize())
@@ -187,4 +202,26 @@ fn main() {
             println!("[stats] ray_fog_nonfinite {}", px.iter().filter(|p| p.iter().any(|v| !v.is_finite())).count());
         }
     }
+    if let (true, Some((entity, lit))) = (env_flag("BURST"), built.spot) {
+        let before = scatter_mean(&mut built, &device, &queue);
+        let mut off = lit;
+        off.color_intensity[3] = 0.0;
+        let burst = format!("{out}/burst.png");
+        // Eight flickering frames, then one with the lamp off.
+        for frame in 0..9 {
+            let light = if frame < 8 && frame % 2 == 1 { lit } else { off };
+            common::update_light(&mut built.scene_db.world, entity, light);
+            capture_png(&built.scene_db, &mut built.renderer, &device, &queue, &camera, size, 1, &burst);
+        }
+        let after = scatter_mean(&mut built, &device, &queue);
+        println!("[stats] ray_fog_burst_lit {before:.5}");
+        println!("[stats] ray_fog_burst_ghost {:.5}", after / before.max(1e-9));
+    }
+}
+
+/// The mean of the fog the last frame left (after its temporal step).
+fn scatter_mean(built: &mut Built, device: &wgpu::Device, queue: &wgpu::Queue) -> f64 {
+    let pass = built.renderer.find_pass::<helio_pass_ray_fog::RayFogPass>().expect("ray fog pass");
+    let (_, px) = pass.capture_scatter(device, queue).expect("scatter");
+    px.iter().map(|p| f64::from(p[0] + p[1] + p[2]) / 3.0).sum::<f64>() / px.len() as f64
 }

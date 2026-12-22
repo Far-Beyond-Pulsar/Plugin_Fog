@@ -25,7 +25,7 @@ pub mod host_rows;
 
 pub use feature::RayFogFeature;
 pub use pass::{RayFogPass, DEBUG_VIEWS, DEBUG_VIEW_FIRST};
-pub use settings::{RayFogSettings, RAY_FOG};
+pub use settings::{RayFogSettings, SunVisibility, RAY_FOG};
 
 /// The level's global wind (one `FoliageWindRow`, zero without a wind): what the
 /// wispy volumes drift with.
@@ -34,13 +34,16 @@ pub const RAY_FOG_WIND: &str = "ray_fog_wind";
 pub const RAY_FOGGED_HDR: &str = "ray_fogged_hdr";
 /// The global rows' buffer (`RayFogRow`, one per view, [`MAX_GLOBAL_ROWS`]).
 pub const RAY_FOG_GLOBAL: &str = "ray_fog_global";
-/// The volume rows' buffer (`RayFogVolumeRow`, [`MAX_VOLUMES`]).
+/// The volume rows' buffer (`RayFogVolumeRow`, [`MAX_SCENE_VOLUMES`]).
 pub const RAY_FOG_VOLUMES: &str = "ray_fog_volumes";
 
 // The shader's bounds (`shaders/ray_fog_march.wgsl` declares the same constants;
 // a test reads them from the source). No loop is bounded by data.
 pub const MAX_GLOBAL_ROWS: u32 = 8;
+/// The volumes one view marches: the nearest in its frustum, past that dropped.
 pub const MAX_VOLUMES: u32 = 64;
+/// The volume rows a view considers when it picks them (the join packs no more).
+pub const MAX_SCENE_VOLUMES: u32 = 1024;
 pub const MAX_PIXEL_VOLUMES: u32 = 8;
 pub const MAX_VOLUME_LIGHTS: u32 = 8;
 pub const MAX_SUNS: u32 = 2;
@@ -110,7 +113,7 @@ impl Default for RayFogRow {
     }
 }
 
-/// A local ray fog volume (36 words): the world-to-unit transform (the frame's
+/// A local ray fog volume (40 words): the world-to-unit transform (the frame's
 /// space into the volume's `[-1, 1]` box or unit ball), then its medium.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
@@ -134,6 +137,8 @@ pub struct RayFogVolumeRow {
     pub drift: [f32; 4],
     /// Half extents (m) and the wisp detail (w).
     pub extent: [f32; 4],
+    /// The quality bias (x: multiplies the volume's steps, 0 is 1); yzw unused.
+    pub quality: [f32; 4],
 }
 
 impl Default for RayFogVolumeRow {
@@ -152,6 +157,7 @@ impl Default for RayFogVolumeRow {
             wisp: [1.2, 0.4, 5.0, 0.6],
             drift: [0.0, 0.2, 0.0, 1.0],
             extent: [1.0, 1.0, 1.0, 0.35],
+            quality: [1.0, 0.0, 0.0, 0.0],
         }
     }
 }

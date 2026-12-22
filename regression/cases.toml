@@ -143,3 +143,56 @@ frames = "f.png"
 type = "log"
 id = "scatter_mean"
 prefix = "[stats] ray_fog_scatter_mean "
+
+[[case]]
+name = "ray_fog_temporal_burst"
+guards = """
+A flickering lamp's beam leaves no ghost: eight frames of the lamp going on and off,
+then one with it off, and the history holds nothing of the beam (the variance clip).
+A fault is a ghost share above 0; `lit` guards that there was a beam to leave one."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 600
+env = { OUT = "{out}", CASE = "local", BURST = "1", W = "640", H = "360", FRAMES = "30" }
+
+[[case.metric]]
+type = "log"
+id = "ghost"
+prefix = "[stats] ray_fog_burst_ghost "
+
+[[case.metric]]
+type = "log"
+id = "lit"
+prefix = "[stats] ray_fog_burst_lit "
+
+[[case]]
+name = "ray_fog_volume_stress"
+guards = """
+200 volumes, more than the 64 a view marches: the run finishes within its time limit,
+the scattered light stays finite and the same (the nearest volumes are chosen, not the
+first stored). `resolved` prints the list's count."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 300
+env = { OUT = "{out}", CASE = "stress", W = "640", H = "360", FRAMES = "30" }
+
+[[case.metric]]
+type = "image"
+id = "stress"
+frames = "f.png"
+
+[[case.metric]]
+type = "log"
+id = "scatter_mean"
+prefix = "[stats] ray_fog_scatter_mean "
+
+[[case.metric]]
+type = "log"
+id = "nonfinite"
+prefix = "[stats] ray_fog_nonfinite "
+
+[[case.metric]]
+type = "log"
+id = "frame_ms"
+prefix = "[stats] ray_fog_frame_ms "
+report_only = true

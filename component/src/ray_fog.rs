@@ -121,6 +121,10 @@ pub struct RayFogVolumeComponent {
     pub tint: [f32; 3],
     #[property(min = 5.0, max = 500.0, step = 1.0, category = "Volume")]
     pub max_distance: f32,
+    /// Multiplies the steps marched through this volume: below 1 cheaper,
+    /// above 1 finer.
+    #[property(min = 0.5, max = 2.0, step = 0.05, category = "Volume")]
+    pub quality_bias: f32,
     /// Drifting smoke shapes instead of an even medium.
     #[property(category = "Smoke")]
     pub wispy: bool,
@@ -161,6 +165,7 @@ impl Default for RayFogVolumeComponent {
             edge_falloff: row.tint[3],
             tint: [1.0; 3],
             max_distance: row.max_distance,
+            quality_bias: row.quality[0],
             wispy: false,
             wisp_scale: row.wisp[0],
             wisp_speed: row.wisp[1],
@@ -190,20 +195,22 @@ pub struct RayFogSourceRow {
 }
 
 /// A ray fog volume: its local size (`xyz`), then the pass row (`RayFogVolumeRow`,
-/// 36 words, with its matrix and half extents left to the row join).
+/// 40 words, with its matrix and half extents left to the row join).
 #[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 #[gpu(layout = packed, buffer = "ray_fog_volume_sources")]
 pub struct RayFogVolumeSourceRow {
     #[gpu]
     pub size: [f32; 4],
-    /// Words 0..16, 16..32 and 32..36 of the row.
+    /// Words 0..16, 16..32, 32..36 and 36..40 of the row.
     #[gpu]
     pub row_a: [f32; 16],
     #[gpu]
     pub row_b: [f32; 16],
     #[gpu]
     pub row_c: [f32; 4],
+    #[gpu]
+    pub row_d: [f32; 4],
 }
 
 impl RayFogSourceRow {
@@ -250,22 +257,25 @@ impl RayFogVolumeSourceRow {
             drift: [volume.drift[0], volume.drift[1], volume.drift[2], volume.wind_follow],
             // The half extents are the join's; the detail share is authored.
             extent: [0.0, 0.0, 0.0, volume.wisp_detail.clamp(0.0, 1.0)],
+            quality: [volume.quality_bias.clamp(0.5, 2.0), 0.0, 0.0, 0.0],
         };
-        let words: [f32; 36] = bytemuck::cast(row);
+        let words: [f32; 40] = bytemuck::cast(row);
         Self {
             size: [volume.size[0], volume.size[1], volume.size[2], 0.0],
             row_a: words[..16].try_into().unwrap(),
             row_b: words[16..32].try_into().unwrap(),
-            row_c: words[32..].try_into().unwrap(),
+            row_c: words[32..36].try_into().unwrap(),
+            row_d: words[36..].try_into().unwrap(),
         }
     }
 
-    /// The pass row's 36 words.
-    pub fn row_words(&self) -> [f32; 36] {
-        let mut words = [0.0; 36];
+    /// The pass row's 40 words.
+    pub fn row_words(&self) -> [f32; 40] {
+        let mut words = [0.0; 40];
         words[..16].copy_from_slice(&self.row_a);
         words[16..32].copy_from_slice(&self.row_b);
-        words[32..].copy_from_slice(&self.row_c);
+        words[32..36].copy_from_slice(&self.row_c);
+        words[36..].copy_from_slice(&self.row_d);
         words
     }
 }
@@ -372,9 +382,22 @@ mod tests {
         assert_eq!(source.size, [4.0, 6.0, 8.0, 0.0]);
         assert_eq!(row.inv, [[0.0; 4]; 3]);
         assert_eq!((row.shape, row.mode, row.lights), (shape::ELLIPSOID, mode::WISPY, lights::LOCAL_ONLY));
+        assert_eq!(row.quality[0], 1.0);
         // The join's enabled word is where the source gate reads it.
-        let words: [u32; 36] = bytemuck::cast(source.row_words());
+        let words: [u32; 40] = bytemuck::cast(source.row_words());
         assert_eq!(words[12], 1);
+    }
+
+    #[test]
+    fn a_volumes_quality_bias_reaches_its_row_within_bounds() {
+        for (asked, stored) in [(0.0, 0.5), (0.5, 0.5), (1.5, 1.5), (9.0, 2.0)] {
+            let volume = RayFogVolumeComponent { quality_bias: asked, ..Default::default() };
+            let row: RayFogVolumeRow = bytemuck::cast(RayFogVolumeSourceRow::of(&volume).row_words());
+            assert_eq!(row.quality[0], stored, "{asked}");
+        }
+        // A level saved before the field existed keeps today's steps.
+        let old: RayFogVolumeComponent = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(old.quality_bias, 1.0);
     }
 
     #[test]
