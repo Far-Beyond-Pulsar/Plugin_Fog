@@ -272,15 +272,45 @@ fn the_shaders_validate() {
 #[test]
 fn the_rt_march_shaders_validate() {
     use helio_mats::{MaterialBindingConfig, MaterialBindingMode};
-    let rt_snippets = crate::RayFogPass::march_rt_snippets();
     for (mode, max_textures) in [
         (MaterialBindingMode::BindingArray, 256),
         (MaterialBindingMode::Expanded, 16),
     ] {
         let binding = MaterialBindingConfig { mode, max_textures };
-        validates(&crate::pass::march_rt_source(Some(binding)), &rt_snippets);
+        for sun_maps in [false, true] {
+            validates(
+                &crate::pass::march_rt_source(Some(binding), sun_maps),
+                &crate::RayFogPass::march_rt_snippets(sun_maps),
+            );
+        }
     }
-    validates(&crate::pass::march_rt_source(None), &rt_snippets);
+    for sun_maps in [false, true] {
+        validates(
+            &crate::pass::march_rt_source(None, sun_maps),
+            &crate::RayFogPass::march_rt_snippets(sun_maps),
+        );
+    }
+}
+
+/// Casters outside the acceleration structure (stored foliage) reach the ray
+/// tier's fog only through the sun's maps: off by default, and when on, a sun
+/// sample is compared against them after the rays, never instead of them.
+#[test]
+fn the_ray_tier_reads_the_sun_maps_only_when_asked() {
+    assert!(!crate::RayFogSettings::default().sun_maps);
+    let binding = helio_mats::MaterialBindingConfig {
+        mode: helio_mats::MaterialBindingMode::Expanded,
+        max_textures: 16,
+    };
+    let off = crate::pass::march_rt_source(Some(binding), false);
+    assert!(!off.contains("shadow_atlas"));
+    assert!(!off.contains("sun_map_visibility"));
+    let on = crate::pass::march_rt_source(Some(binding), true);
+    let blocked = on.find("ray_fog_blocked(p, dir, t_max)").expect("the ray");
+    let maps = on.find("lit * sun_map_visibility(light, p)").expect("the maps");
+    assert!(blocked < maps);
+    assert!(on.contains("fn sun_map_visibility(light: GpuLight, p: vec3<f32>) -> f32"));
+    assert!(on.contains("shadow_map_lit(shadow_atlas, static_shadow_atlas"));
 }
 
 /// The ray query alpha-tests the cut-outs by the meshes' own test, under a
@@ -296,10 +326,13 @@ fn the_ray_tier_tests_cut_outs_within_a_constant_bound() {
     );
     assert!(crate::pass::RAYS_SHADER.contains("candidates >= RAY_FOG_CANDIDATES"));
     assert!(crate::pass::RAYS_SHADER.contains("cut_out_shadow(hit"));
-    let source = crate::pass::march_rt_source(Some(helio_mats::MaterialBindingConfig {
-        mode: helio_mats::MaterialBindingMode::Expanded,
-        max_textures: 16,
-    }));
+    let source = crate::pass::march_rt_source(
+        Some(helio_mats::MaterialBindingConfig {
+            mode: helio_mats::MaterialBindingMode::Expanded,
+            max_textures: 16,
+        }),
+        false,
+    );
     assert!(source.contains("ray_fog_blocked(p, dir, t_max)"));
     assert!(!source.contains("while rayQueryProceed(&rq) {}"));
     // No flag that would make opaque triangles candidates (they would be read).
