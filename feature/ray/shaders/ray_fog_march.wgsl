@@ -502,6 +502,17 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
     // Media take the largest reference, never the sum: two volumes do not double the knee.
     acc_sun_cap = max(acc_sun_cap, sun_cap);
     acc_local_cap = max(acc_local_cap, local_cap);
+    // No step can add anything (nothing scatters, or nothing lights it): none is walked.
+    let lit_by_sun = med.use_sun && resolved.sun_count > 0u;
+    if med.density <= 0.0 || all(med.gain == vec3<f32>(0.0)) || (!lit_by_sun && lights_n == 0u) {
+        return;
+    }
+    var floor_height = 0.0;
+    var falloff = 0.0;
+    if !is_vol {
+        floor_height = global_rows[med.index].height;
+        falloff = global_rows[med.index].height_falloff;
+    }
     if eq_light != NONE {
         eq_a = atan((t0 - eq_tc) / eq_h);
         eq_b = atan((t1 - eq_tc) / eq_h);
@@ -527,9 +538,8 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
                 sigma *= wisp_density(vol, u_local * vol.extent.xyz, wind);
             }
         } else {
-            let row = global_rows[med.index];
             let height = p.y + (g.origin_hi.y + g.origin_lo.y);
-            sigma *= exp(-max(height - row.height, 0.0) * row.height_falloff);
+            sigma *= exp(-max(height - floor_height, 0.0) * falloff);
         }
         if sigma <= 0.0 { continue; }
         let weight = sigma * w;
@@ -655,8 +665,9 @@ fn march_pixel(px: vec2<u32>) {
     let rows = min(arrayLength(&volume_rows), MAX_VOLUMES);
     for (var v = 0u; v < MAX_VOLUMES; v++) {
         if v >= rows { break; }
+        // The flag alone first: a row is 144 bytes and most are empty.
+        if volume_rows[v].enabled == 0u { continue; }
         let row = volume_rows[v];
-        if row.enabled == 0u { continue; }
         let asked = select(row.max_distance, 1e30, row.max_distance <= 0.0);
         let reach = min(t_surface, min(asked, g.max_distance));
         let span = volume_interval(row, eye, dir, NEAR_METRES, reach);

@@ -52,6 +52,14 @@ pub static RAY_FOG: Group = Group {
             "Farthest distance any ray fog is marched, whatever a component asks for",
         ),
         toggle(
+            "sun_maps",
+            "Ray Fog Sun Maps",
+            "Lights",
+            false,
+            "With ray queries, also read the sun's shadow maps, for casters the rays do not reach \
+             (stored foliage). Builds the shadow atlas: up to the shadow memory budget, plus its passes",
+        ),
+        toggle(
             "local_lights",
             "Ray Fog Local Lights",
             "Lights",
@@ -85,6 +93,10 @@ pub struct RayFogSettings {
     pub divisor: u32,
     pub steps: u32,
     pub max_distance: f32,
+    /// With ray queries, a sun sample the rays leave lit is also compared
+    /// against the sun's shadow maps. Without them the march reads the maps
+    /// either way.
+    pub sun_maps: bool,
     pub local_lights: bool,
     pub temporal_blend: f32,
     pub flutter: f32,
@@ -109,6 +121,7 @@ impl RayFogSettings {
             },
             steps: settings.text("steps").parse().unwrap_or(16),
             max_distance: settings.number("max_distance") as f32,
+            sun_maps: settings.bool("sun_maps"),
             local_lights: settings.bool("local_lights"),
             temporal_blend: settings.number("temporal_blend") as f32,
             flutter: settings.number("flutter") as f32,

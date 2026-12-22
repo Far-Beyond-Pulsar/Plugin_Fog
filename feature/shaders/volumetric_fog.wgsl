@@ -4,6 +4,7 @@
 //!use light_list
 //!use shadow_atlas
 //!use shadow_lookup
+//!use shadow_visibility
 //
 // Volumetric fog — froxel grid (Hillaire, "Physically Based and Unified Volumetric
 // Rendering in Frostbite", SIGGRAPH 2015).
@@ -731,7 +732,6 @@ fn shaft_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
 fn shadow_map_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
     if textureDimensions(shadow_atlas).x <= 1u { return vec3<f32>(1.0); }
     let light = lights[light_idx];
-    if light.shadow_index == LIGHT_NO_SHADOW { return vec3<f32>(1.0); }
 
     // Fog has no surface normal to offset along, so receivers lying in or near
     // a caster (the floor under a local volume, a mesh inside it) compare
@@ -739,24 +739,9 @@ fn shadow_map_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
     // acne stripes that crawl as the sample lattice moves with the camera.
     // Slide the query toward the light by about one froxel, which keeps a cell
     // from shadowing itself without visibly detaching shafts from casters.
-    var toward_light: vec3<f32>;
-    if light.light_type == LIGHT_DIRECTIONAL {
-        toward_light = normalize(-light.direction_outer.xyz);
-    } else {
-        toward_light = normalize(light.position_range.xyz - p0);
-    }
-    let p = p0 + toward_light * clamp(max(sample_lateral, 0.03) * 1.25, 0.03, 2.5);
-
-    var layer = light.shadow_index;
-
-    if light.light_type == LIGHT_DIRECTIONAL {
-        let dist = length(p - cameras[0].position_near.xyz);
-        let sel = shadow_csm_select(dist, shadow_csm_splits(light.shadow_index));
-        layer = light.shadow_index + sel.cascade_a;
-    } else if light_shadow_is_cube(light) {
-        layer = light.shadow_index + point_light_face(p - light.position_range.xyz);
-    }
-
+    let p = shadow_map_offset_point(light, p0, clamp(max(sample_lateral, 0.03) * 1.25, 0.03, 2.5));
+    // A light without maps has no face (`LIGHT_NO_SHADOW`, past the array).
+    let layer = shadow_map_face(light, p, cameras[0].position_near.xyz);
     if layer >= arrayLength(&shadow_matrices) { return vec3<f32>(1.0); }
     let proj = shadow_project(shadow_matrices[layer].mat, p);
     // Outside the map or behind the light: lit, not shadowed. Returning 0.0 would
@@ -764,8 +749,7 @@ fn shadow_map_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
     if !proj.valid { return vec3<f32>(1.0); }
 
     // Dynamic (movable) and cached static casters, as deferred lighting does.
-    let lit = min(budget_compare(shadow_atlas, shadow_samp, proj.uv, u32(layer), proj.depth, 32u),
-                  budget_compare(static_shadow_atlas, shadow_samp, proj.uv, u32(layer), proj.depth, 16u));
+    let lit = shadow_map_lit(shadow_atlas, static_shadow_atlas, shadow_samp, proj.uv, layer, proj.depth);
     if lit <= 0.0 || budget_layer(layer) >= textureNumLayers(shadow_transmittance) { return vec3<f32>(lit); }
     // Light that crossed stained glass arrives coloured: the shafts take the
     // panes' tint, not just their outline.

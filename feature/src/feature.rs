@@ -65,9 +65,24 @@ impl Feature for FogFeature {
                 "Composites the fog over the scene colour into the fogged colour.",
                 |build| {
                     let input = color::current(build.env);
+                    // The froxels read the maps out to the fog's distance, against
+                    // the sky too. A view row may ask for another distance, which
+                    // only the GPU resolves; the project's is what the cascades cover.
+                    let distance = build
+                        .env
+                        .setting::<FogSettings>()
+                        .copied()
+                        .unwrap_or_default()
+                        .row
+                        .max_distance;
+                    let reader = build
+                        .env
+                        .shared(helio_light_api::ShadowAtlasDemand::default)
+                        .media_reader();
                     let pass =
                         FogCompositePass::with_format(build.env.device, build.env.scene_format())
-                            .with_color_input(input);
+                            .with_color_input(input)
+                            .with_media_reach(reader, distance);
                     build.graph.add_pass(Box::new(pass));
                     color::advance_aliasing(build.env, FOGGED_HDR, input);
                     Ok(())

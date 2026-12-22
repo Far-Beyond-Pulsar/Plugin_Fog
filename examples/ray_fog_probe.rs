@@ -42,7 +42,7 @@ struct Built {
 fn build(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32), case: &str, rf: bool, feature: bool) -> Built {
     let mut config = RendererConfig::new(size.0, size.1, wgpu::TextureFormat::Rgba8UnormSrgb)
         .with_render_scale(1.0)
-        .with_feature(RayFogSettings { enabled: rf, flutter: env_f32("FLUTTER", 0.0), steps: env_u32("STEPS", 16), divisor: env_u32("DIV", 4), ..Default::default() });
+        .with_feature(RayFogSettings { enabled: rf, flutter: env_f32("FLUTTER", 0.0), sun_maps: env_u32("SUN_MAPS", 0) != 0, steps: env_u32("STEPS", 16), divisor: env_u32("DIV", 4), ..Default::default() });
     config.debug_mode = env_u32("DEBUG", 0);
     let mut scene_db = new_scene_db_with_gpu_mirror(&device, &queue);
     let graph_scene_db = scene_db_handle(&scene_db);
