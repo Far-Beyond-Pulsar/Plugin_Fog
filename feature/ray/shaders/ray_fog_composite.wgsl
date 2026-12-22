@@ -62,6 +62,8 @@ fn upsample(pixel: vec2<i32>, view_depth: f32) -> Upsampled {
     var total = 0.0;
     var nearest_depth = 1e30;
     var nearest = vec2<i32>(0);
+    // The march's info is read for the debug views only: the image takes the scatter.
+    let debug_views = params.debug_view != 0u;
     for (var i = 0u; i < 4u; i++) {
         let o = vec2<i32>(i32(i & 1u), i32(i >> 1u));
         let q = clamp(vec2<i32>(base) + o, vec2<i32>(0), top);
@@ -71,7 +73,7 @@ fn upsample(pixel: vec2<i32>, view_depth: f32) -> Upsampled {
         let match_z = clamp(1.0 - abs(z - view_depth) / (0.1 * view_depth + 0.1), 0.0, 1.0);
         let w = bilinear * match_z;
         sum += textureLoad(scatter, q, 0).rgb * w;
-        info_sum += textureLoad(info, q, 0) * w;
+        if debug_views { info_sum += textureLoad(info, q, 0) * w; }
         total += w;
         let d = abs(z - view_depth);
         if d < nearest_depth {
@@ -80,13 +82,14 @@ fn upsample(pixel: vec2<i32>, view_depth: f32) -> Upsampled {
         }
     }
     var result: Upsampled;
+    result.info = vec4<f32>(0.0);
     if total > 1e-4 {
         result.scatter = sum / total;
         result.info = info_sum / total;
     } else {
         // No sample lies on this pixel's surface: the one that comes nearest.
         result.scatter = textureLoad(scatter, nearest, 0).rgb;
-        result.info = textureLoad(info, nearest, 0);
+        if debug_views { result.info = textureLoad(info, nearest, 0); }
     }
     return result;
 }
