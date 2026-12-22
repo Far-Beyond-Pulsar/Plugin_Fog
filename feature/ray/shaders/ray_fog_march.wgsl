@@ -64,7 +64,9 @@ struct RayFogGlobals {
     local_lights: u32,
     flutter: f32,
     time: f32,
-    _pad: vec2<f32>,
+    // The stats counter of the ray tier's rays stopped at their candidate bounds.
+    rays_cut_slot: u32,
+    _pad: u32,
 }
 
 struct GlobalRow {
@@ -222,6 +224,7 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
 
 var<private> taps_used: u32;
 var<private> taps_cut: u32;
+var<private> rays_cut: u32;
 var<private> acc_sun: vec3<f32>;
 var<private> acc_local: vec3<f32>;
 var<private> acc_sun_cap: vec3<f32>;
@@ -564,6 +567,7 @@ var<workgroup> wg_pixels: atomic<u32>;
 var<workgroup> wg_taps: atomic<u32>;
 var<workgroup> wg_cut: atomic<u32>;
 var<workgroup> wg_cap_hits: atomic<u32>;
+var<workgroup> wg_rays_cut: atomic<u32>;
 
 @compute @workgroup_size(8, 8)
 fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
@@ -572,12 +576,14 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         atomicStore(&wg_taps, 0u);
         atomicStore(&wg_cut, 0u);
         atomicStore(&wg_cap_hits, 0u);
+        atomicStore(&wg_rays_cut, 0u);
     }
     workgroupBarrier();
     let inside = all(gid.xy < g.low_size);
     if inside {
         taps_used = 0u;
         taps_cut = 0u;
+        rays_cut = 0u;
         acc_sun = vec3<f32>(0.0);
         acc_local = vec3<f32>(0.0);
         acc_sun_cap = vec3<f32>(0.0);
@@ -592,6 +598,7 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         atomicAdd(&stats[g.stat_slots.y], atomicLoad(&wg_taps));
         atomicAdd(&stats[g.stat_slots.z], atomicLoad(&wg_cut));
         atomicAdd(&stats[g.stat_slots.w], atomicLoad(&wg_cap_hits));
+        atomicAdd(&stats[g.rays_cut_slot], atomicLoad(&wg_rays_cut));
     }
 }
 
@@ -697,5 +704,6 @@ fn march_pixel(px: vec2<u32>) {
     atomicAdd(&wg_pixels, 1u);
     atomicAdd(&wg_taps, taps_used);
     atomicAdd(&wg_cut, taps_cut);
+    atomicAdd(&wg_rays_cut, rays_cut);
     if knee >= 1.0 { atomicAdd(&wg_cap_hits, 1u); }
 }

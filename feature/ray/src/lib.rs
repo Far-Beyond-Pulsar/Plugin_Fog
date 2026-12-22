@@ -13,6 +13,7 @@
 //! - [`reference`]: the shader's math on the CPU, which the tests check.
 //! - [`RAY_FOG`], [`RayFogSettings`]: the host settings.
 
+mod cut_outs;
 pub mod feature;
 mod pass;
 pub mod reference;

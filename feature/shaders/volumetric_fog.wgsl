@@ -429,6 +429,12 @@ fn global_index(i: u32) -> u32 { if media_list.global_count > 64u { return i; } 
 fn local_index(i: u32) -> u32 { if media_list.local_count > 64u { return i; } return media_list.locals[i]; }
 fn light_index(i: u32) -> u32 { return media_list.lights[i]; }
 
+// The most lights a froxel walks when its cluster overflows
+// (`helio_pass_volumetric_fog::FOG_MAX_FROXEL_LIGHTS`, which the pass reports
+// when the frame's list is longer): a walk with no bound can run past the
+// driver's watchdog.
+const FOG_MAX_FROXEL_LIGHTS: u32 = 4096u;
+
 fn cluster_index(tile: vec3<u32>) -> u32 {
     let tiles = (media_list.grid.xy + vec2<u32>(7)) / 8u;
     return (tile.z * tiles.y + tile.y) * tiles.x + tile.x;
@@ -1058,7 +1064,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         let cluster = cluster_index(gid / vec3<u32>(8, 8, 4));
         let count = clusters[cluster].count;
         let overflow = count > 64u;
-        let iterations = select(count, light_count(), overflow);
+        let iterations = select(count, min(light_count(), FOG_MAX_FROXEL_LIGHTS), overflow);
         for (var li = 0u; li < iterations; li++) {
             var index: u32;
             if overflow { index = light_index(li); } else { index = clusters[cluster].lights[li]; }
