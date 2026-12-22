@@ -210,8 +210,10 @@ const NO_MAPS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::shader::S
     "fn map_reach(light: GpuLight, p: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }\n",
 );
 /// `light_reach` from the shadow maps alone, and by rays.
-const MAPPED_SNIPPET: helio_core::shader::ShaderSnippet =
-    helio_core::wgsl_snippet!("//!use ray_fog_light_reach", "../shaders/ray_fog_mapped.wgsl");
+const MAPPED_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use ray_fog_light_reach",
+    "../shaders/ray_fog_mapped.wgsl"
+);
 const RAYS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use ray_fog_light_reach", "../shaders/ray_fog_rays.wgsl");
 
