@@ -27,11 +27,23 @@ struct TemporalParams {
 // How many spreads of the neighbourhood the history may lie from its mean.
 const CLIP_SPREADS: f32 = 1.25;
 
+// Every channel neither an infinity nor a NaN (by the exponent bits). A texel
+// that fails is never blended: one would stay in the history for good, and the
+// bilinear tap would carry it to its neighbours.
+fn all_finite(v: vec4<f32>) -> bool {
+    return all((bitcast<vec4<u32>>(v) & vec4<u32>(0x7f800000u)) != vec4<u32>(0x7f800000u));
+}
+
+fn current_at(px: vec2<i32>) -> vec4<f32> {
+    let v = textureLoad(current, px, 0);
+    return select(vec4<f32>(0.0), v, all_finite(v));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     if any(gid.xy >= params.low_size) { return; }
     let px = vec2<i32>(gid.xy);
-    let c = textureLoad(current, px, 0);
+    let c = current_at(px);
     var result = c;
     if params.valid != 0u {
         var m1 = vec3<f32>(0.0);
@@ -39,7 +51,7 @@ fn cs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         let top = vec2<i32>(params.low_size) - 1;
         for (var dy = -1; dy <= 1; dy++) {
             for (var dx = -1; dx <= 1; dx++) {
-                let n = textureLoad(current, clamp(px + vec2<i32>(dx, dy), vec2<i32>(0), top), 0).rgb;
+                let n = current_at(clamp(px + vec2<i32>(dx, dy), vec2<i32>(0), top)).rgb;
                 m1 += n;
                 m2 += n * n;
             }
@@ -57,8 +69,10 @@ fn cs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
             let prev_uv = helio_ndc_to_uv(prev.xy / prev.w);
             if all(prev_uv >= vec2<f32>(0.0)) && all(prev_uv <= vec2<f32>(1.0)) {
                 let h = textureSampleLevel(history, linear_samp, prev_uv, 0.0);
-                let clipped = clamp(h.rgb, mean - spread * CLIP_SPREADS, mean + spread * CLIP_SPREADS);
-                result = vec4<f32>(mix(clipped, c.rgb, params.blend), mix(h.a, c.a, params.blend));
+                if all_finite(h) {
+                    let clipped = clamp(h.rgb, mean - spread * CLIP_SPREADS, mean + spread * CLIP_SPREADS);
+                    result = vec4<f32>(mix(clipped, c.rgb, params.blend), mix(h.a, c.a, params.blend));
+                }
             }
         }
     }

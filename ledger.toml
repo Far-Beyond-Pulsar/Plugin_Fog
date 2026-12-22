@@ -220,3 +220,91 @@ disposition = "keep: a ray-fog row; producer and consumer columns are the ones t
 target_contract = ".agents/RAY_FOG_PLAN.md"
 test = "none: no named test covers the ray-fog rows yet"
 status = "unverified"
+
+[[class]]
+name = "RayFogComponent"
+category = "Rendering"
+world_registered = true
+own_gpu_columns = true
+owner = "fog_component::ray_fog"
+disposition = "render: the level-wide light-shaft medium. Its derived RayFogSourceRow is written on every insert, write, removal and replay; the ray-fog join places it into ray_fog_global"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
+status = "unverified"
+
+[[class]]
+name = "RayFogVolumeComponent"
+category = "Rendering"
+world_registered = true
+own_gpu_columns = true
+owner = "fog_component::ray_fog"
+disposition = "render: a local ray-fog volume. Its derived RayFogVolumeSourceRow is written on every insert, write, removal and replay; the ray-fog join places it into ray_fog_volumes from its owner's transform"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
+status = "unverified"
+
+[[schema]]
+type = "RayFogComponent"
+path = "fog_component::ray_fog::RayFogComponent"
+buffers = ["ray_fog_global"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "its GPU registration writes RayFogSourceRow and its clear zeroes it; the authored type uploads nothing itself (the scan attributes ray_fog_global to it by the standalone host's row of the same name)"
+owner = "fog_component::ray_fog"
+disposition = "keep: manual GPU mirror and clear registrations dispatch to RayFogSourceRow, which owns the GPU columns"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
+status = "unverified"
+
+[[schema]]
+type = "RayFogSourceRow"
+path = "fog_component::ray_fog::RayFogSourceRow"
+buffers = ["ray_fog_sources"]
+clears_on_remove = true
+releases_var_len = false
+registered = true
+writer = "RayFogComponent's GPU registration, on every insert, write, removal and replay"
+owner = "fog_component::ray_fog"
+disposition = "keep: the ray-fog join's input (ray_fog_sources)"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
+status = "unverified"
+
+[[schema]]
+type = "RayFogVolumeComponent"
+path = "fog_component::ray_fog::RayFogVolumeComponent"
+buffers = ["ray_fog_volumes"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "its GPU registration writes RayFogVolumeSourceRow and its clear zeroes it; the authored type uploads nothing itself (the scan attributes ray_fog_volumes to it by the standalone host's row of the same name)"
+owner = "fog_component::ray_fog"
+disposition = "keep: manual GPU mirror and clear registrations dispatch to RayFogVolumeSourceRow, which owns the GPU columns"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
+status = "unverified"
+
+[[schema]]
+type = "RayFogVolumeSourceRow"
+path = "fog_component::ray_fog::RayFogVolumeSourceRow"
+buffers = ["ray_fog_volume_sources"]
+clears_on_remove = true
+releases_var_len = false
+registered = true
+writer = "RayFogVolumeComponent's GPU registration, on every insert, write, removal and replay"
+owner = "fog_component::ray_fog"
+disposition = "keep: the ray-fog join's input (ray_fog_volume_sources)"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
+status = "unverified"
+
+[[buffer]]
+key = "ray_fog_wind"
+producers = []
+consumers = ["helio-pass-ray-fog"]
+owner = "fog ray feature (RAY_FOG_WIND_ROWS)"
+disposition = "keep: the wind the ray-fog medium drifts in"
+target_contract = ".agents/RAY_FOG_PLAN.md"
+test = "none: no named test covers this row yet"
+status = "unverified"

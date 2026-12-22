@@ -50,6 +50,8 @@ const MODE_WISPY: u32 = 1u;
 const SHAPE_BOX: u32 = 0u;
 // Debug views the composite paints from `info`.
 const DEFAULT_SHAFT_CAP: f32 = 0.25;
+// The largest value a half-float texel holds: a brighter result is stored as it.
+const HALF_MAX: f32 = 65504.0;
 
 struct RayFogGlobals {
     // The frame's world origin (hi + lo): heights are world heights.
@@ -76,6 +78,8 @@ struct RayFogGlobals {
     volumes_slot: u32,
     dropped_slot: u32,
     full_slot: u32,
+    // The stats counter of pixels whose result was not a number.
+    nonfinite_slot: u32,
 }
 
 struct GlobalRow {
@@ -693,9 +697,10 @@ fn knee_share(s: vec3<f32>, cap: vec3<f32>) -> f32 {
     return max(r.x, max(r.y, r.z));
 }
 
-fn finite_clamp3(v: vec3<f32>) -> vec3<f32> {
-    let ok = (v == v) & (abs(v) < vec3<f32>(60000.0));
-    return select(vec3<f32>(0.0), v, ok);
+// Neither an infinity nor a NaN, told by the exponent bits: a compiler may
+// assume there is no NaN and fold `v == v` away.
+fn all_finite(v: vec3<f32>) -> bool {
+    return all((bitcast<vec3<u32>>(v) & vec3<u32>(0x7f800000u)) != vec3<u32>(0x7f800000u));
 }
 
 var<workgroup> wg_pixels: atomic<u32>;
@@ -703,6 +708,7 @@ var<workgroup> wg_taps: atomic<u32>;
 var<workgroup> wg_cut: atomic<u32>;
 var<workgroup> wg_cap_hits: atomic<u32>;
 var<workgroup> wg_rays_cut: atomic<u32>;
+var<workgroup> wg_nonfinite: atomic<u32>;
 
 @compute @workgroup_size(8, 8)
 fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
@@ -712,6 +718,7 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         atomicStore(&wg_cut, 0u);
         atomicStore(&wg_cap_hits, 0u);
         atomicStore(&wg_rays_cut, 0u);
+        atomicStore(&wg_nonfinite, 0u);
     }
     workgroupBarrier();
     let inside = all(gid.xy < g.low_size);
@@ -734,6 +741,7 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         atomicAdd(&stats[g.stat_slots.z], atomicLoad(&wg_cut));
         atomicAdd(&stats[g.stat_slots.w], atomicLoad(&wg_cap_hits));
         atomicAdd(&stats[g.rays_cut_slot], atomicLoad(&wg_rays_cut));
+        atomicAdd(&stats[g.nonfinite_slot], atomicLoad(&wg_nonfinite));
     }
 }
 
@@ -823,13 +831,24 @@ fn march_pixel(px: vec2<u32>) {
     }
 
     // The soft knees, each relative to the lights that took part in it.
-    let sun = finite_clamp3(acc_sun);
-    let local = finite_clamp3(acc_local);
-    let capped = soft_cap(sun, acc_sun_cap) + soft_cap(local, acc_local_cap);
-    let knee = max(knee_share(sun, acc_sun_cap), knee_share(local, acc_local_cap));
+    let capped = soft_cap(acc_sun, acc_sun_cap) + soft_cap(acc_local, acc_local_cap);
+    // A sum, a cap or a result that is not a number comes from a broken light or
+    // row. The pixel adds nothing and is counted: nothing non-finite may reach
+    // the history, and the knee must not turn an infinite sum into a plausible one.
+    let good = all_finite(acc_sun) && all_finite(acc_local) && all_finite(acc_sun_cap)
+        && all_finite(acc_local_cap) && all_finite(capped);
+    var knee = 0.0;
+    var scatter = vec3<f32>(0.0);
+    if good {
+        knee = max(knee_share(acc_sun, acc_sun_cap), knee_share(acc_local, acc_local_cap));
+        scatter = min(capped, vec3<f32>(HALF_MAX));
+    } else {
+        atomicAdd(&wg_nonfinite, 1u);
+    }
     var mean_t = min(t_surface, 1e4);
     if acc_weight > 1e-12 { mean_t = acc_weighted_t / acc_weight; }
-    textureStore(out_scatter, vec2<i32>(px), vec4<f32>(capped, mean_t));
+    if !all_finite(vec3<f32>(mean_t)) { mean_t = 0.0; }
+    textureStore(out_scatter, vec2<i32>(px), vec4<f32>(scatter, mean_t));
     // info: taps used over the budget, the knee's share, the volumes here over the list, the provider.
     textureStore(out_info, vec2<i32>(px), vec4<f32>(
         f32(taps_used) / f32(TAP_BUDGET),
