@@ -40,7 +40,12 @@ impl Feature for FogFeature {
                         .setting::<FogSettings>()
                         .copied()
                         .unwrap_or_default();
-                    let pass = VolumetricFogPass::new(build.env.device)
+                    let pass = if helio_light_api::shadows_traced(build.env) {
+                        VolumetricFogPass::traced(build.env.device, build.env.queue)
+                    } else {
+                        VolumetricFogPass::new(build.env.device)
+                    };
+                    let pass = pass
                         .with_settings(build.env.device, &settings)
                         .with_sun_transmittance(sun_transmittance::current(build.env));
                     build.graph.add_pass(Box::new(pass));

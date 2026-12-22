@@ -3,6 +3,7 @@
 //!use shadow_atlas
 //!use shadow_lookup
 //!use shadow_visibility
+//!use ray_fog_light_reach
 //!use helio_foliage_wind
 
 // ── Ray fog: resolve and march ───────────────────────────────────────────────
@@ -26,8 +27,10 @@
 //               lights that reach it.
 //   cs_march    one thread per grid pixel.
 //
-// The sun's visibility is the shadow maps' (`shadow_visibility`): one comparison
-// a step against the dynamic and the static casters.
+// What reaches a sample past its casters is `light_reach`, one of two
+// (`//!use ray_fog_light_reach`): the shadow maps' (`ray_fog_maps.wgsl`, one
+// comparison a step against the dynamic and the static casters), or a ray a
+// step against the frame's meshes (`ray_fog_rays.wgsl`).
 
 const MAX_GLOBAL_ROWS: u32 = 8u;
 const MAX_VOLUMES: u32 = 64u;
@@ -122,10 +125,7 @@ struct Resolved {
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<uniform> g: RayFogGlobals;
 @group(0) @binding(2) var<storage, read> lights: array<GpuLight>;
-@group(0) @binding(3) var<storage, read> shadow_matrices: array<LightMatrix>;
-@group(0) @binding(4) var shadow_atlas: texture_depth_2d_array;
-@group(0) @binding(5) var static_shadow_atlas: texture_depth_2d_array;
-@group(0) @binding(6) var shadow_samp: sampler_comparison;
+// 3 to 6 are `light_reach`'s.
 @group(0) @binding(7) var scene_depth: texture_depth_2d;
 @group(0) @binding(8) var<storage, read> global_rows: array<GlobalRow>;
 @group(0) @binding(9) var<storage, read> volume_rows: array<VolumeRow>;
@@ -247,22 +247,15 @@ fn sun_slot(i: u32) -> u32 {
     return select(resolved.sun_b, resolved.sun_a, i == 0u);
 }
 
-// The light's visibility at `p` (1 lit): one comparison against the maps, or -1
-// when the pixel's tap budget is spent (the sample is dropped and counted).
-fn light_visibility(light: GpuLight, p: vec3<f32>) -> f32 {
+// What of the light reaches `p` (1 lit, by colour past glass), or -1 when the
+// pixel's tap budget is spent (the sample is dropped and counted).
+fn light_visibility(light: GpuLight, p: vec3<f32>) -> vec3<f32> {
     if taps_used >= TAP_BUDGET {
         taps_cut++;
-        return -1.0;
+        return vec3<f32>(-1.0);
     }
     taps_used++;
-    if textureDimensions(shadow_atlas).x <= 1u { return 1.0; }
-    let eye = cameras[0].position_near.xyz;
-    let face = shadow_map_face(light, p, eye);
-    if face >= arrayLength(&shadow_matrices) { return 1.0; }
-    let q = shadow_map_query_point(light, face, p, 1.5, 0.02);
-    let proj = shadow_project(shadow_matrices[face].mat, q);
-    if !proj.valid { return 1.0; }
-    return shadow_map_lit(shadow_atlas, static_shadow_atlas, shadow_samp, proj.uv, face, proj.depth);
+    return light_reach(light, p);
 }
 
 // The tileable noise a wispy volume and the sun's flutter read.
@@ -415,14 +408,14 @@ fn add_light(light: GpuLight, p: vec3<f32>, weight: f32, aniso: f32, gain: vec3<
     let arrival = light_arrival(light, p);
     if max(arrival.radiance.x, max(arrival.radiance.y, arrival.radiance.z)) <= 0.0 { return; }
     var visibility = light_visibility(light, p);
-    if visibility < 0.0 { return; }
+    if visibility.x < 0.0 { return; }
     if is_sun && g.flutter > 0.0 {
         // Leaves move: a slow noise dims the light by up to `flutter`.
         let f = noise_at(p * 0.043 + vec3<f32>(g.time * 0.021, 0.0, g.time * 0.017)).r;
         visibility *= 1.0 - g.flutter * f;
     }
     let phase = helio_hg_phase(dot(pixel_dir, arrival.L), aniso);
-    let contribution = arrival.radiance * (gain * (weight * phase * visibility));
+    let contribution = arrival.radiance * visibility * (gain * (weight * phase));
     if is_sun { acc_sun += contribution; } else { acc_local += contribution; }
     let lum = luminance(contribution);
     acc_weight += lum;
@@ -691,7 +684,7 @@ fn march_pixel(px: vec2<u32>) {
         f32(taps_used) / f32(TAP_BUDGET),
         knee,
         f32(volumes_here) / f32(MAX_PIXEL_VOLUMES),
-        select(0.0, 1.0, textureDimensions(shadow_atlas).x > 1u),
+        light_reach_provided(),
     ));
     textureStore(out_depth, vec2<i32>(px), vec4<f32>(select(view_depth, 1e30, sky), 0.0, 0.0, 0.0));
     atomicAdd(&wg_pixels, 1u);

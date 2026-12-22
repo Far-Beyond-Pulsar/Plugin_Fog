@@ -254,30 +254,27 @@ fn validates(source: &str, snippets: &[helio_core::shader::ShaderSnippet]) {
 
 #[test]
 fn the_shaders_validate() {
-    validates(
-        MARCH_SHADER,
-        &[
-            helio_light_api::LIGHT_LIST_SNIPPET,
-            helio_light_api::SHADOW_ATLAS_SNIPPET,
-            helio_light_api::SHADOW_LOOKUP_SNIPPET,
-            helio_light_api::SHADOW_VISIBILITY_SNIPPET,
-            helio_foliage_api::WIND_SNIPPET,
-        ],
-    );
+    validates(MARCH_SHADER, &RayFogPass::march_snippets());
     validates(TEMPORAL_SHADER, &[]);
     validates(NOISE_SHADER, &[]);
     validates(COMPOSITE_SHADER, &[]);
 }
 
 #[test]
-fn the_rt_march_shaders_validate() {
-    let rt_snippets = [
-        helio_light_api::LIGHT_LIST_SNIPPET,
-        helio_light_api::SUN_OCCLUSION_SNIPPET,
-        helio_foliage_api::WIND_SNIPPET,
-    ];
-    validates(&crate::pass::march_rt_source(true), &rt_snippets);
-    validates(&crate::pass::march_rt_source(false), &rt_snippets);
+fn the_traced_march_validates_on_both_binding_tiers() {
+    for mode in [
+        helio_mats::MaterialBindingMode::BindingArray,
+        helio_mats::MaterialBindingMode::Expanded,
+    ] {
+        let binding = helio_mats::MaterialBindingConfig {
+            mode,
+            max_textures: 4,
+        };
+        validates(
+            &crate::pass::march_rt_source(binding),
+            &RayFogPass::march_rt_snippets(),
+        );
+    }
 }
 
 #[test]
