@@ -189,7 +189,11 @@ type MarchRtKey = (
     wgpu::Buffer,
     wgpu::Buffer,
     wgpu::Buffer,
+    Option<ShadowMaps>,
 );
+
+/// The sun's matrices and the dynamic and static atlases.
+type ShadowMaps = (wgpu::Buffer, wgpu::TextureView, wgpu::TextureView);
 
 /// The ray query against the traced scene, appended to the ray tier's march.
 pub(crate) const RAYS_SHADER: &str = include_str!("../shaders/ray_fog_rays.wgsl");
@@ -209,12 +213,23 @@ pub(crate) fn with_cut_out_alpha(body: &str, binding: helio_mats::MaterialBindin
 /// Derives the ray-tier march shader from the single shared `ray_fog_march.wgsl`
 /// source so resolve, phase, wisp, equiangular, and soft-cap math have one owner.
 /// `tlas` is the ray query variant's material binding; `None` builds the
-/// variant for a frame without an acceleration structure.
-pub(crate) fn march_rt_source(tlas: Option<helio_mats::MaterialBindingConfig>) -> String {
+/// variant for a frame without an acceleration structure. With `sun_maps`
+/// ([`RayFogSettings::sun_maps`]) a sun sample the rays leave lit is also
+/// compared against the sun's shadow maps, which hold casters no acceleration
+/// structure does.
+pub(crate) fn march_rt_source(
+    tlas: Option<helio_mats::MaterialBindingConfig>,
+    sun_maps: bool,
+) -> String {
     let base = include_str!("../shaders/ray_fog_march.wgsl").replace("\r\n", "\n");
     let old_uses = "//!use shadow_atlas\n//!use shadow_lookup\n//!use shadow_visibility";
     assert!(base.contains(old_uses), "ray_fog_march.wgsl uses changed");
-    let s = base.replacen(old_uses, "//!use sun_occlusion", 1);
+    let uses = if sun_maps {
+        format!("{old_uses}\n//!use sun_occlusion")
+    } else {
+        "//!use sun_occlusion".to_string()
+    };
+    let s = base.replacen(old_uses, &uses, 1);
     let with_tlas = tlas.is_some();
 
     let old_bindings = [
@@ -228,23 +243,23 @@ pub(crate) fn march_rt_source(tlas: Option<helio_mats::MaterialBindingConfig>) -
         s.contains(&old_bindings),
         "ray_fog_march.wgsl bindings changed"
     );
-    let new_bindings = if with_tlas {
-        [
-            "@group(0) @binding(3) var<uniform> sun_occlusion_frame: SunOcclusionFrame;",
-            "@group(0) @binding(4) var sun_occlusion_maps: texture_2d<f32>;",
-            "@group(0) @binding(5) var<storage, read> sun_occlusion_pages: array<u32>;",
-            "@group(0) @binding(6) var acc_struct: acceleration_structure;",
-        ]
-        .join("\n")
-    } else {
-        [
-            "@group(0) @binding(3) var<uniform> sun_occlusion_frame: SunOcclusionFrame;",
-            "@group(0) @binding(4) var sun_occlusion_maps: texture_2d<f32>;",
-            "@group(0) @binding(5) var<storage, read> sun_occlusion_pages: array<u32>;",
-        ]
-        .join("\n")
-    };
-    let s = s.replacen(&old_bindings, &new_bindings, 1);
+    let mut new_bindings = vec![
+        "@group(0) @binding(3) var<uniform> sun_occlusion_frame: SunOcclusionFrame;",
+        "@group(0) @binding(4) var sun_occlusion_maps: texture_2d<f32>;",
+        "@group(0) @binding(5) var<storage, read> sun_occlusion_pages: array<u32>;",
+    ];
+    if with_tlas {
+        new_bindings.push("@group(0) @binding(6) var acc_struct: acceleration_structure;");
+    }
+    if sun_maps {
+        new_bindings.extend([
+            "@group(0) @binding(18) var<storage, read> shadow_matrices: array<LightMatrix>;",
+            "@group(0) @binding(19) var shadow_atlas: texture_depth_2d_array;",
+            "@group(0) @binding(20) var static_shadow_atlas: texture_depth_2d_array;",
+            "@group(0) @binding(21) var shadow_samp: sampler_comparison;",
+        ]);
+    }
+    let s = s.replacen(&old_bindings, &new_bindings.join("\n"), 1);
 
     let old_fn = [
         "    if textureDimensions(shadow_atlas).x <= 1u { return 1.0; }",
@@ -283,24 +298,45 @@ pub(crate) fn march_rt_source(tlas: Option<helio_mats::MaterialBindingConfig>) -
     } else {
         String::new()
     };
-    let sun_occ_block = [
-        "    if light_is_sun(light) && sun_occlusion_frame.info.x > 0.0 {",
-        "        let cam_rel = p - cameras[0].position_near.xyz;",
-        "        let footprint = max(length(cam_rel) * 0.02, 0.25);",
-        "        return sun_occlusion_point(cam_rel, footprint);",
-        "    }",
-        "    return 1.0;",
-    ]
-    .join("\n");
+    let sun_occ_block = if sun_maps {
+        [
+            "    if !light_is_sun(light) { return 1.0; }",
+            "    var lit = 1.0;",
+            "    if sun_occlusion_frame.info.x > 0.0 {",
+            "        let cam_rel = p - cameras[0].position_near.xyz;",
+            "        let footprint = max(length(cam_rel) * 0.02, 0.25);",
+            "        lit = sun_occlusion_point(cam_rel, footprint);",
+            "    }",
+            "    if lit <= 0.0 { return 0.0; }",
+            "    return lit * sun_map_visibility(light, p);",
+        ]
+        .join("\n")
+    } else {
+        [
+            "    if light_is_sun(light) && sun_occlusion_frame.info.x > 0.0 {",
+            "        let cam_rel = p - cameras[0].position_near.xyz;",
+            "        let footprint = max(length(cam_rel) * 0.02, 0.25);",
+            "        return sun_occlusion_point(cam_rel, footprint);",
+            "    }",
+            "    return 1.0;",
+        ]
+        .join("\n")
+    };
     let new_fn = format!("{tlas_block}{sun_occ_block}");
-    let s = s.replacen(&old_fn, &new_fn, 1);
+    let mut s = s.replacen(&old_fn, &new_fn, 1);
+    // The atlas path's own lookup, under another name.
+    if sun_maps {
+        s.push_str(&format!(
+            "\nfn sun_map_visibility(light: GpuLight, p: vec3<f32>) -> f32 {{\n{old_fn}\n}}\n"
+        ));
+    }
 
     let old_provider = "select(0.0, 1.0, textureDimensions(shadow_atlas).x > 1u),";
     assert!(
         s.contains(old_provider),
         "ray_fog_march.wgsl provider flag changed"
     );
-    let new_provider = if with_tlas {
+    let new_provider = if with_tlas || sun_maps {
         "1.0,"
     } else {
         "select(0.0, 1.0, sun_occlusion_frame.info.x > 0.0),"
@@ -323,7 +359,7 @@ pub(crate) fn march_rt_source(tlas: Option<helio_mats::MaterialBindingConfig>) -
 pub struct RayFogPass {
     settings: RayFogSettings,
     use_rt: bool,
-    /// The atlas path's say in how far the sun's cascades reach.
+    /// The maps' readers' say in how far the sun's cascades reach.
     media_reach: Option<helio_light_api::MediaReach>,
     input: &'static str,
     alias: Option<&'static str>,
@@ -490,9 +526,10 @@ impl RayFogPass {
         ]
     }
 
-    /// The snippets the march's shader reads on the ray-query path.
-    pub fn march_rt_snippets() -> [helio_core::shader::ShaderSnippet; 8] {
-        [
+    /// The snippets the march's shader reads on the ray-query path; with
+    /// `sun_maps`, the shadow lookup's too.
+    pub fn march_rt_snippets(sun_maps: bool) -> Vec<helio_core::shader::ShaderSnippet> {
+        let mut snippets = vec![
             helio_light_api::LIGHT_LIST_SNIPPET,
             helio_light_api::SUN_OCCLUSION_SNIPPET,
             helio_foliage_api::WIND_SNIPPET,
@@ -501,7 +538,15 @@ impl RayFogPass {
             helio_mesh_api::MESH_VERTEX_DECODE_SNIPPET,
             helio_mesh_api::RAY_SURFACE_SNIPPET,
             helio_mesh_api::RAY_CUT_OUT_SNIPPET,
-        ]
+        ];
+        if sun_maps {
+            snippets.extend([
+                helio_light_api::SHADOW_ATLAS_SNIPPET,
+                helio_light_api::SHADOW_LOOKUP_SNIPPET,
+                helio_light_api::SHADOW_VISIBILITY_SNIPPET,
+            ]);
+        }
+        snippets
     }
 
     pub fn new(
@@ -513,8 +558,9 @@ impl RayFogPass {
     }
 
     /// Builds the pass using hardware ray queries + `SUN_OCCLUSION_*` when
-    /// `use_rt` is true (avoiding any shadow-atlas demand on the ray tier), or
-    /// the shadow atlas path when `use_rt` is false.
+    /// `use_rt` is true (with no shadow-atlas demand on the ray tier unless
+    /// [`RayFogSettings::sun_maps`] is on), or the shadow atlas path when
+    /// `use_rt` is false.
     pub fn new_with_mode(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -557,69 +603,43 @@ impl RayFogPass {
             cut_outs,
         ) = if use_rt {
             let cut_outs = CutOuts::new(device);
-            let rt_src = march_rt_source(Some(cut_outs.binding));
+            let sun_maps = settings.sun_maps;
+            // The maps' bindings, after the ray tier's own.
+            let map_entries = if sun_maps {
+                vec![
+                    buffer_entry(18, compute, ro),
+                    texture_entry(19, compute, depth, wgpu::TextureViewDimension::D2Array),
+                    texture_entry(20, compute, depth, wgpu::TextureViewDimension::D2Array),
+                    sampler_entry(21, compute, wgpu::SamplerBindingType::Comparison),
+                ]
+            } else {
+                Vec::new()
+            };
+            let rt_src = march_rt_source(Some(cut_outs.binding), sun_maps);
             let rt_shader = helio_core::shader::module_with(
                 device,
                 "Ray Fog March RT",
                 &rt_src,
-                &Self::march_rt_snippets(),
+                &Self::march_rt_snippets(sun_maps),
             );
             let rt_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Ray Fog March RT BGL"),
                 entries: &[
-                    buffer_entry(0, compute, ro),
-                    buffer_entry(1, compute, uniform),
-                    buffer_entry(2, compute, ro),
-                    buffer_entry(3, compute, uniform),
-                    texture_entry(4, compute, float(false), d2),
-                    buffer_entry(5, compute, ro),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 6,
-                        visibility: compute,
-                        ty: wgpu::BindingType::AccelerationStructure {
-                            vertex_return: false,
-                        },
-                        count: None,
-                    },
-                    texture_entry(7, compute, depth, d2),
-                    buffer_entry(8, compute, ro),
-                    buffer_entry(9, compute, ro),
-                    buffer_entry(10, compute, rw),
-                    texture_entry(11, compute, float(true), wgpu::TextureViewDimension::D3),
-                    sampler_entry(12, compute, wgpu::SamplerBindingType::Filtering),
-                    storage_texture_entry(13, SCATTER_FORMAT, d2),
-                    storage_texture_entry(14, SCATTER_FORMAT, d2),
-                    storage_texture_entry(15, DEPTH_FORMAT, d2),
-                    buffer_entry(16, compute, rw),
-                    buffer_entry(17, compute, ro),
-                ],
-            });
-            let rt_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Ray Fog March RT PL"),
-                bind_group_layouts: &[
-                    Some(&rt_layout),
-                    Some(&cut_outs.meshes_layout),
-                    Some(&cut_outs.materials_layout),
-                ],
-                immediate_size: 0,
-            });
-            let no_tlas_src = march_rt_source(None);
-            let no_tlas_shader = helio_core::shader::module_with(
-                device,
-                "Ray Fog March SunOcc",
-                &no_tlas_src,
-                &Self::march_rt_snippets(),
-            );
-            let no_tlas_layout =
-                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                    label: Some("Ray Fog March SunOcc BGL"),
-                    entries: &[
+                    vec![
                         buffer_entry(0, compute, ro),
                         buffer_entry(1, compute, uniform),
                         buffer_entry(2, compute, ro),
                         buffer_entry(3, compute, uniform),
                         texture_entry(4, compute, float(false), d2),
                         buffer_entry(5, compute, ro),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 6,
+                            visibility: compute,
+                            ty: wgpu::BindingType::AccelerationStructure {
+                                vertex_return: false,
+                            },
+                            count: None,
+                        },
                         texture_entry(7, compute, depth, d2),
                         buffer_entry(8, compute, ro),
                         buffer_entry(9, compute, ro),
@@ -632,6 +652,52 @@ impl RayFogPass {
                         buffer_entry(16, compute, rw),
                         buffer_entry(17, compute, ro),
                     ],
+                    map_entries.clone(),
+                ]
+                .concat(),
+            });
+            let rt_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Ray Fog March RT PL"),
+                bind_group_layouts: &[
+                    Some(&rt_layout),
+                    Some(&cut_outs.meshes_layout),
+                    Some(&cut_outs.materials_layout),
+                ],
+                immediate_size: 0,
+            });
+            let no_tlas_src = march_rt_source(None, sun_maps);
+            let no_tlas_shader = helio_core::shader::module_with(
+                device,
+                "Ray Fog March SunOcc",
+                &no_tlas_src,
+                &Self::march_rt_snippets(sun_maps),
+            );
+            let no_tlas_layout =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("Ray Fog March SunOcc BGL"),
+                    entries: &[
+                        vec![
+                            buffer_entry(0, compute, ro),
+                            buffer_entry(1, compute, uniform),
+                            buffer_entry(2, compute, ro),
+                            buffer_entry(3, compute, uniform),
+                            texture_entry(4, compute, float(false), d2),
+                            buffer_entry(5, compute, ro),
+                            texture_entry(7, compute, depth, d2),
+                            buffer_entry(8, compute, ro),
+                            buffer_entry(9, compute, ro),
+                            buffer_entry(10, compute, rw),
+                            texture_entry(11, compute, float(true), wgpu::TextureViewDimension::D3),
+                            sampler_entry(12, compute, wgpu::SamplerBindingType::Filtering),
+                            storage_texture_entry(13, SCATTER_FORMAT, d2),
+                            storage_texture_entry(14, SCATTER_FORMAT, d2),
+                            storage_texture_entry(15, DEPTH_FORMAT, d2),
+                            buffer_entry(16, compute, rw),
+                            buffer_entry(17, compute, ro),
+                        ],
+                        map_entries.clone(),
+                    ]
+                    .concat(),
                 });
             let no_tlas_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Ray Fog March SunOcc PL"),
@@ -985,6 +1051,12 @@ impl RayFogPass {
         }
     }
 
+    /// Whether the march samples the shadow maps: always without ray queries,
+    /// and with them when [`RayFogSettings::sun_maps`] asks.
+    fn reads_maps(&self) -> bool {
+        !self.use_rt || self.settings.sun_maps
+    }
+
     /// Keeps the sun's cascades reaching the march's distance while there is
     /// fog to march: it samples them in mid-air, against the sky too.
     pub fn with_media_reach(mut self, reader: helio_light_api::MediaReach) -> Self {
@@ -1176,7 +1248,7 @@ impl RenderPass for RayFogPass {
         _ctx: &PrepareContext,
         demands: &mut helio_core::FrameDemands,
     ) {
-        let maps = !self.quiet && !self.use_rt;
+        let maps = !self.quiet && self.reads_maps();
         if let Some(reader) = &self.media_reach {
             reader.set(if maps {
                 self.settings.max_distance
@@ -1184,7 +1256,6 @@ impl RenderPass for RayFogPass {
                 0.0
             });
         }
-        // On non-RT GPUs, shafts are lit through the sun's shadow maps.
         if maps {
             demands.demand(helio_light_api::SUN_SHADOW_MAPS);
         }
@@ -1200,7 +1271,8 @@ impl RenderPass for RayFogPass {
             builder.read_optional(helio_light_api::SUN_OCCLUSION_PAGES);
             builder.read_optional(helio_light_api::SUN_OCCLUSION_FRAME);
             CutOuts::declare_resources(builder);
-        } else {
+        }
+        if self.reads_maps() {
             builder.read_optional(helio_light_api::SHADOW_ATLAS);
             builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
             builder.read_optional(helio_light_api::SHADOW_MATRICES);
@@ -1281,7 +1353,7 @@ impl RenderPass for RayFogPass {
         self.previous_view_proj = Some(cam.view_proj);
         self.frame = self.frame.wrapping_add(1);
 
-        if !self.use_rt && !self.fallback_shadow_cleared {
+        if self.reads_maps() && !self.fallback_shadow_cleared {
             let mut cmds = ctx.graphics_cmds();
             let _clear = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Ray Fog Empty Shadow Atlas clear"),
@@ -1377,6 +1449,25 @@ impl RenderPass for RayFogPass {
         let volume_rows = scene(RAY_FOG_VOLUMES, &self.fallback_volumes);
         let wind = scene(RAY_FOG_WIND, &self.fallback_wind);
 
+        // The sun's matrices and the two atlases, where the march reads them.
+        let maps = if self.reads_maps() {
+            let shadow_atlas = registry
+                .get(ResourceKey::new(helio_light_api::SHADOW_ATLAS))
+                .unwrap_or(&self.fallback_shadow);
+            let static_atlas = registry
+                .get(ResourceKey::new(helio_light_api::STATIC_SHADOW_ATLAS))
+                .unwrap_or(&self.fallback_shadow);
+            let matrices = registry
+                .get::<helio_light_api::ShadowMatricesFrameData<'_>>(
+                    helio_light_api::shadow_matrices(),
+                )
+                .map(|s| s.shadow_matrices)
+                .unwrap_or(&self.fallback_matrices);
+            Some((matrices.clone(), shadow_atlas.clone(), static_atlas.clone()))
+        } else {
+            None
+        };
+
         let mut rt_has_tlas = false;
         if self.use_rt {
             let environment = registry.read::<helio_core::RenderEnvironment>(
@@ -1409,6 +1500,7 @@ impl RenderPass for RayFogPass {
                 volume_rows.clone(),
                 stats_buffer.clone(),
                 wind.clone(),
+                maps.clone(),
             );
             if self.march_rt_bg.as_ref().map(|(k, _)| k) != Some(&rt_key) {
                 let t = self.targets.as_ref().unwrap();
@@ -1493,6 +1585,26 @@ impl RenderPass for RayFogPass {
                         resource: wind.as_entire_binding(),
                     },
                 ]);
+                if let Some((matrices, shadow_atlas, static_atlas)) = &maps {
+                    entries.extend([
+                        wgpu::BindGroupEntry {
+                            binding: 18,
+                            resource: matrices.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 19,
+                            resource: wgpu::BindingResource::TextureView(shadow_atlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 20,
+                            resource: wgpu::BindingResource::TextureView(static_atlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 21,
+                            resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                        },
+                    ]);
+                }
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Ray Fog March RT BG"),
                     layout,
@@ -1502,18 +1614,7 @@ impl RenderPass for RayFogPass {
                 self.temporal_bg = [None, None];
             }
         } else {
-            let shadow_atlas = registry
-                .get(ResourceKey::new(helio_light_api::SHADOW_ATLAS))
-                .unwrap_or(&self.fallback_shadow);
-            let static_atlas = registry
-                .get(ResourceKey::new(helio_light_api::STATIC_SHADOW_ATLAS))
-                .unwrap_or(&self.fallback_shadow);
-            let matrices = registry
-                .get::<helio_light_api::ShadowMatricesFrameData<'_>>(
-                    helio_light_api::shadow_matrices(),
-                )
-                .map(|s| s.shadow_matrices)
-                .unwrap_or(&self.fallback_matrices);
+            let (matrices, shadow_atlas, static_atlas) = maps.as_ref().expect("the atlas path");
             let march_key: MarchKey = (
                 ctx.camera.clone(),
                 lights.clone(),

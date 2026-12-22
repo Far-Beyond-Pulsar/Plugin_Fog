@@ -283,7 +283,7 @@ fn a_cut_out_blocks_light_only_where_it_is_opaque() {
         &device,
         "ray fog rays",
         &source,
-        &RayFogPass::march_rt_snippets(),
+        &RayFogPass::march_rt_snippets(false),
     );
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,

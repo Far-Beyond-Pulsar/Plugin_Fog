@@ -27,10 +27,13 @@ impl Feature for RayFogFeature {
         // On non-RT GPUs, ray fog marches sun and local-light shafts against the
         // shadow atlas, so demand it only when hardware ray queries are unavailable.
         // On ray-query GPUs, ray fog uses the scene TLAS and terrain sun-occlusion
-        // pages directly without forcing the 160 MiB shadow atlas onto the ray tier.
+        // pages directly without forcing the 160 MiB shadow atlas onto the ray tier,
+        // unless the project asks for the sun's maps (`sun_maps`).
         registrar.prepare(std::sync::Arc::new(|env| {
             let settings = env.setting::<RayFogSettings>().copied().unwrap_or_default();
-            if settings.enabled && !helio_feature_api::ray_queries_supported(env) {
+            if settings.enabled
+                && (settings.sun_maps || !helio_feature_api::ray_queries_supported(env))
+            {
                 let demand = env.shared(helio_light_api::ShadowAtlasDemand::default);
                 demand.request();
             }
@@ -56,7 +59,7 @@ impl Feature for RayFogFeature {
                         use_rt,
                     )
                     .with_color_input(input, alias);
-                    if !use_rt {
+                    if !use_rt || settings.sun_maps {
                         let demand = build.env.shared(helio_light_api::ShadowAtlasDemand::default);
                         pass = pass.with_media_reach(demand.media_reader());
                     }
