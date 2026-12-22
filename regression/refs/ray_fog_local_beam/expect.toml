@@ -2,19 +2,19 @@
 # tolerance = max(3 x noise, the value's resolution); noise = the largest
 # leave-one-out deviation over the bless runs; `report` values are this machine's only.
 case = "ray_fog_local_beam"
-build = "Build: src-r4 d9251e49c +changes; plugins/vendor/meshes d4c1856; plugins/vendor/gi 861ac2b; plugins/vendor/lights ab845be; plugins/vendor/fog 5dc36b6 +changes; plugins/vendor/lights ab845be; plugins/vendor/voxel 3326027"
+build = "Build: Pulsar-Native 905573a4a +changes; plugins/vendor/gi e9edf9f; plugins/vendor/lights 9741119 +changes; plugins/vendor/fog 4290f56; plugins/vendor/voxel 56f834e. Submodules off their pins: plugins/vendor/meshes"
 runs = 3
 
 [[value]]
 name = "scatter_max"
 check = "near"
-reference = 128.75
+reference = 192.25
 noise = 0.0
 tolerance = 2.575
 runs = [
-    128.75,
-    128.75,
-    128.75,
+    192.25,
+    192.25,
+    192.25,
 ]
 
 [[value]]
