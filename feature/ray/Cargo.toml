@@ -16,6 +16,10 @@ host-rows = ["dep:helio-components", "dep:pulsar_scenedb_derive"]
 helio-light-api = { workspace = true }
 # The level's wind rows and the WGSL `Wind` row: the wisps drift with them.
 helio-foliage-api = { workspace = true }
+# The ray tier's sun and light rays cut leaves and fences as the raster does:
+# the meshes' ray rows, pools and cut-out test, and the materials' alpha.
+helio-mesh-api = { workspace = true }
+helio-mats = { workspace = true }
 helio-components = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true, optional = true }
 helio-scene-join = { workspace = true }
@@ -31,3 +35,4 @@ glam = { workspace = true }
 
 [dev-dependencies]
 naga = { version = "30", features = ["wgsl-in"] }
+pollster = "0.4"

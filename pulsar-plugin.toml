@@ -10,11 +10,15 @@ provides = [
   { id = "pulsar.fog.rows", kind = "buffer", members = ["global_fog_media", "local_fog_media", "volumetric_fog_settings", "ray_fog_global", "ray_fog_volumes", "ray_fog_wind"] },
 ]
 # Optional: without the lights the volumetric pass runs on the frame's stand-in.
+# Ray fog's ray queries read the meshes' ray rows and the materials' cut-outs,
+# and do without either.
 requires = [
   { id = "pulsar.lights.rows", optional = true },
   { id = "pulsar.lights.api", optional = true },
   { id = "pulsar.portals.api", optional = true },
   { id = "pulsar.foliage.api", optional = true },
+  { id = "pulsar.meshes.api", optional = true },
+  { id = "pulsar.materials.api", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it
