@@ -69,7 +69,7 @@ impl Resolve {
         let view_proj = Mat4::perspective_rh(1.2, 16.0 / 9.0, 0.1, 1000.0);
         camera[32..48].copy_from_slice(&view_proj.to_cols_array());
         // `RayFogGlobals`: the stats counters are slots 0 to 2.
-        let mut globals = [0_u32; 28];
+        let mut globals = [0_u32; 32];
         globals[25..28].copy_from_slice(&[0, 1, 2]);
 
         let camera = self.buffer(bytemuck::cast_slice(&camera), storage);
