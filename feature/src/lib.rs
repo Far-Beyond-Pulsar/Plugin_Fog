@@ -96,18 +96,20 @@ pub fn shader_source() -> String {
     let source = include_str!("../shaders/volumetric_fog.wgsl");
     // The terrain's sun occlusion (`//!use sun_occlusion`), the frame's
     // sun transmittance (`//!use sun_transmittance`) and the lights' row and
-    // shadow atlas and lookup (`//!use light_list`, `//!use shadow_atlas`,
-    // `//!use shadow_lookup`) and the
+    // shadow atlas, lookup and mid-air visibility (`//!use light_list`,
+    // `//!use shadow_atlas`, `//!use shadow_lookup`,
+    // `//!use shadow_visibility`) and the
     // frame's media grid mapping (`//!use frame_media`) ahead of it; the
     // prelude is the module's to resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{source}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{source}",
         helio_frame_api::media::SNIPPET.source,
         helio_light_api::SUN_OCCLUSION_SNIPPET.source,
         helio_frame_api::lighting::sun_transmittance::SNIPPET.source,
         helio_light_api::LIGHT_LIST_SNIPPET.source,
         helio_light_api::SHADOW_ATLAS_SNIPPET.source,
         helio_light_api::SHADOW_LOOKUP_SNIPPET.source,
+        helio_light_api::SHADOW_VISIBILITY_SNIPPET.source,
     )
 }
 
@@ -1470,6 +1472,14 @@ mod light_bound_tests {
             "const FOG_MAX_FROXEL_LIGHTS: u32 = {FOG_MAX_FROXEL_LIGHTS}u;"
         )));
         assert!(source.contains("min(light_count(), FOG_MAX_FROXEL_LIGHTS)"));
+    }
+
+    #[test]
+    fn the_fog_reads_the_shadow_maps_through_the_lights_snippet_only() {
+        let source = include_str!("../shaders/volumetric_fog.wgsl");
+        assert!(source.contains("shadow_map_lit("));
+        // A comparison of its own would be a second copy of the lookup.
+        assert!(!source.contains("budget_compare("));
     }
 
     #[test]

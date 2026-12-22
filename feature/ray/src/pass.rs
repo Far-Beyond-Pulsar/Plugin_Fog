@@ -323,6 +323,8 @@ pub(crate) fn march_rt_source(tlas: Option<helio_mats::MaterialBindingConfig>) -
 pub struct RayFogPass {
     settings: RayFogSettings,
     use_rt: bool,
+    /// The atlas path's say in how far the sun's cascades reach.
+    media_reach: Option<helio_light_api::MediaReach>,
     input: &'static str,
     alias: Option<&'static str>,
     format: wgpu::TextureFormat,
@@ -907,6 +909,7 @@ impl RayFogPass {
         Self {
             settings,
             use_rt,
+            media_reach: None,
             input: helio_frame_api::color::SCENE_COLOR,
             alias: None,
             format,
@@ -980,6 +983,13 @@ impl RayFogPass {
             time: 0.0,
             frame: 0,
         }
+    }
+
+    /// Keeps the sun's cascades reaching the march's distance while there is
+    /// fog to march: it samples them in mid-air, against the sky too.
+    pub fn with_media_reach(mut self, reader: helio_light_api::MediaReach) -> Self {
+        self.media_reach = Some(reader);
+        self
     }
 
     /// The colour image ray fog is added to, and what it aliases (the colour chain's).
@@ -1166,8 +1176,16 @@ impl RenderPass for RayFogPass {
         _ctx: &PrepareContext,
         demands: &mut helio_core::FrameDemands,
     ) {
+        let maps = !self.quiet && !self.use_rt;
+        if let Some(reader) = &self.media_reach {
+            reader.set(if maps {
+                self.settings.max_distance
+            } else {
+                0.0
+            });
+        }
         // On non-RT GPUs, shafts are lit through the sun's shadow maps.
-        if !self.quiet && !self.use_rt {
+        if maps {
             demands.demand(helio_light_api::SUN_SHADOW_MAPS);
         }
     }

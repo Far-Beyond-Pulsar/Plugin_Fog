@@ -33,8 +33,6 @@ impl Feature for RayFogFeature {
             if settings.enabled && !helio_feature_api::ray_queries_supported(env) {
                 let demand = env.shared(helio_light_api::ShadowAtlasDemand::default);
                 demand.request();
-                // The march samples the sun's maps this far, against the sky too.
-                demand.cover_media(settings.max_distance);
             }
         }));
         registrar.node(
@@ -51,13 +49,17 @@ impl Feature for RayFogFeature {
                     let input = color::current(build.env);
                     let alias = color::alias(build.env);
                     let use_rt = helio_feature_api::ray_queries_supported(build.env);
-                    let pass = RayFogPass::new_with_mode(
+                    let mut pass = RayFogPass::new_with_mode(
                         build.env.device,
                         build.env.scene_format(),
                         settings,
                         use_rt,
                     )
                     .with_color_input(input, alias);
+                    if !use_rt {
+                        let demand = build.env.shared(helio_light_api::ShadowAtlasDemand::default);
+                        pass = pass.with_media_reach(demand.media_reader());
+                    }
                     build.graph.add_pass(Box::new(pass));
                     color::advance_aliasing(build.env, RAY_FOGGED_HDR, input);
                     Ok(())
