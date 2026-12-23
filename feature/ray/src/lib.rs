@@ -17,8 +17,6 @@ mod rows;
 pub use rows::*;
 
 #[cfg(feature = "gpu")]
-mod cut_outs;
-#[cfg(feature = "gpu")]
 pub mod feature;
 #[cfg(feature = "gpu")]
 mod pass;

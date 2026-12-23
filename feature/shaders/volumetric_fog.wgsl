@@ -2,16 +2,13 @@
 //!use sun_occlusion
 //!use sun_transmittance
 //!use light_list
-//!use shadow_atlas
-//!use shadow_lookup
-//!use shadow_visibility
 //
 // Volumetric fog — froxel grid (Hillaire, "Physically Based and Unified Volumetric
 // Rendering in Frostbite", SIGGRAPH 2015).
 //
 // Two compute passes over a view-space 3D grid, rather than a raymarch per pixel:
 //
-//   cs_inject     — one thread per froxel: density, one shadow tap per light,
+//   cs_inject     — one thread per froxel: density, shadow taps per light,
 //                   temporally blended against the reprojected previous frame.
 //   cs_integrate  — one thread per (x,y) column: marches z once, turning the
 //                   per-froxel scattering/extinction into accumulated
@@ -87,12 +84,6 @@ struct FogGlobals {
 @group(0) @binding(1) var<uniform>       fog:             FogUniforms;
 @group(0) @binding(2) var<uniform>       fog_globals:     FogGlobals;
 @group(0) @binding(3) var<storage, read> lights:          array<GpuLight>;
-@group(0) @binding(4) var<storage, read> shadow_matrices: array<LightMatrix>;
-@group(0) @binding(5) var                shadow_atlas:    texture_depth_2d_array;
-@group(0) @binding(6) var                shadow_samp:     sampler_comparison;
-@group(0) @binding(20) var               static_shadow_atlas: texture_depth_2d_array;
-/// Translucent casters (stained glass): rgb = 1 - T, a = 1 - nearest pane depth.
-@group(0) @binding(21) var               shadow_transmittance: texture_2d_array<f32>;
 // The sun's occlusion by terrain outside the shadow maps (voxel terrain:
 // `sun_occlusion`), its levels 0 when none is published.
 @group(0) @binding(22) var               sun_occlusion_maps: texture_2d<f32>;
@@ -710,11 +701,12 @@ fn froxel_world_pos(uv: vec2<f32>, slice_norm: f32) -> vec3<f32> {
 // ── Shadowing ───────────────────────────────────────────────────────────────
 
 
-/// Fraction of `light_idx` reaching `p`. 1.0 = fully lit: its shadow maps,
-/// and for the sun the terrain's occlusion (shafts through canopies and past
+/// Fraction of `light_idx` reaching `p`. 1.0 = fully lit: its casters
+/// (`shaft_caster_visibility`: the shadow maps' in `shaft_maps.wgsl`, or a ray's
+/// in `shaft_rays.wgsl`), and for the sun the terrain's occlusion (shafts through canopies and past
 /// ridges of terrain the shadow maps do not hold) and the clouds' shadow.
 fn shaft_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
-    var lit = shadow_map_visibility(light_idx, p0);
+    var lit = shaft_caster_visibility(light_idx, p0);
     if lights[light_idx].light_type == LIGHT_DIRECTIONAL {
         let from_camera = p0 - cameras[0].position_near.xyz;
         // A froxel's footprint: a tenth of its distance (fog's shafts are
@@ -724,38 +716,18 @@ fn shaft_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
     return lit;
 }
 
-/// Fraction of `light_idx` reaching `p` past its shadow maps' casters.
-///
-/// One comparison tap, not the PCF/PCSS kernel deferred lighting uses. That is
-/// affordable because it runs once per froxel rather than once per pixel per
-/// step, and the temporal blend averages the result across frames.
-fn shadow_map_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
-    if textureDimensions(shadow_atlas).x <= 1u { return vec3<f32>(1.0); }
-    let light = lights[light_idx];
-
-    // Fog has no surface normal to offset along, so receivers lying in or near
-    // a caster (the floor under a local volume, a mesh inside it) compare
-    // against their own depth and flip lit/shadowed by quantisation: diagonal
-    // acne stripes that crawl as the sample lattice moves with the camera.
-    // Slide the query toward the light by about one froxel, which keeps a cell
-    // from shadowing itself without visibly detaching shafts from casters.
-    let p = shadow_map_offset_point(light, p0, clamp(max(sample_lateral, 0.03) * 1.25, 0.03, 2.5));
-    // A light without maps has no face (`LIGHT_NO_SHADOW`, past the array).
-    let layer = shadow_map_face(light, p, cameras[0].position_near.xyz);
-    if layer >= arrayLength(&shadow_matrices) { return vec3<f32>(1.0); }
-    let proj = shadow_project(shadow_matrices[layer].mat, p);
-    // Outside the map or behind the light: lit, not shadowed. Returning 0.0 would
-    // ring the fog with a black shell wherever the cascade ends.
-    if !proj.valid { return vec3<f32>(1.0); }
-
-    // Dynamic (movable) and cached static casters, as deferred lighting does.
-    let lit = shadow_map_lit(shadow_atlas, static_shadow_atlas, shadow_samp, proj.uv, layer, proj.depth);
-    if lit <= 0.0 || budget_layer(layer) >= textureNumLayers(shadow_transmittance) { return vec3<f32>(lit); }
-    // Light that crossed stained glass arrives coloured: the shafts take the
-    // panes' tint, not just their outline.
-    return lit * budget_glass_tint(shadow_transmittance, proj.uv, i32(layer), 1.0 - proj.depth);
+/// Where the light toward `light` is looked up for a sample at `p0`: slid
+/// toward it by about one froxel. Fog has no surface normal to offset along, so
+/// a sample lying in or near a caster (the floor under a local volume, a mesh
+/// inside it) meets that caster itself: against a map it flips lit/shadowed by
+/// quantisation, against a ray it is under the floor its cell straddles. The
+/// slide keeps a cell from shadowing itself without visibly detaching shafts
+/// from casters; it never passes a local light.
+fn shaft_query_point(light: GpuLight, p0: vec3<f32>) -> vec3<f32> {
+    let arrival = light_arrival(light, p0);
+    let slide = clamp(max(sample_lateral, 0.03) * 1.25, 0.03, 2.5);
+    return p0 + arrival.L * min(slide, 0.5 * arrival.distance);
 }
-
 
 // ── Light evaluation ────────────────────────────────────────────────────────
 
@@ -794,14 +766,32 @@ fn segment_inverse_square(light_pos: vec3<f32>) -> f32 {
     return (atan((sample_t1 - tc) / h) - atan((sample_t0 - tc) / h)) / (h * span);
 }
 
-/// The froxel's stratified shadow taps (set by cs_inject). Unused outside it.
-var<private> sample_taps: array<vec3<f32>, 4>;
+/// The froxel's stratified shadow taps (set by cs_inject): `sample_tap_count`
+/// of the four, from `sample_tap_first`. Unused outside it.
+const SHAFT_TAPS: u32 = 4u;
+var<private> sample_taps: array<vec3<f32>, SHAFT_TAPS>;
+var<private> sample_tap_first: u32 = 0u;
+var<private> sample_tap_count: u32 = SHAFT_TAPS;
+/// The froxel's history holds light, and a light stopped on every tap taken
+/// this frame reaches one of the others: the history stands.
+var<private> sample_was_lit: bool = false;
+var<private> sample_still_lit: bool = false;
 
 fn shaft_visibility_averaged(light_idx: u32, p: vec3<f32>) -> vec3<f32> {
     if sample_t1 <= sample_t0 { return shaft_visibility(light_idx, p); }
     var sum = vec3<f32>(0.0);
-    for (var k = 0u; k < 4u; k++) { sum += shaft_visibility(light_idx, sample_taps[k]); }
-    return sum * 0.25;
+    for (var k = 0u; k < sample_tap_count; k++) {
+        sum += shaft_visibility(light_idx, sample_taps[(sample_tap_first + k) % SHAFT_TAPS]);
+    }
+    // All stopped where light was: either the taps not taken are lit, or the
+    // light is gone and its history must go with it this frame. Look, until one
+    // answers; the sum stays the turn's own, so it is right on average.
+    if sample_was_lit && !sample_still_lit && all(sum <= vec3<f32>(0.0)) {
+        for (var k = sample_tap_count; k < SHAFT_TAPS && !sample_still_lit; k++) {
+            sample_still_lit = any(shaft_visibility(light_idx, sample_taps[(sample_tap_first + k) % SHAFT_TAPS]) > vec3<f32>(0.0));
+        }
+    }
+    return sum / f32(sample_tap_count);
 }
 
 /// Multiple-scattering approximation (Wrenninge, "Art-directable multiple
@@ -900,7 +890,7 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
     // strength. FogMedium absorption remains physical even with geometry opt-out.
     let shadow_strength = finite_clamp(light.god_rays_decay, 0.0, 1.0);
     var vis = vec3<f32>(1.0);
-    if shadow_strength > 0.0 { vis = mix(vec3<f32>(1.0), shaft_visibility_averaged(light_idx, p), shadow_strength); }
+    if shadow_strength > 0.0 && atten > 0.0 { vis = mix(vec3<f32>(1.0), shaft_visibility_averaged(light_idx, p), shadow_strength); }
     if all(vis <= vec3<f32>(0.0)) || atten <= 0.0 { return vec3<f32>(0); }
     let scatter = multiple_scattering(medium_transmittance(eval_pos, to_light, shadow_distance), cos_theta, g);
 
@@ -947,6 +937,10 @@ fn scatter_coordinates(uvw: vec3<f32>, physical: vec3<u32>) -> vec3<f32> {
 fn temporal_result(current: vec4<f32>, history: vec4<f32>, blend: f32, rejection: f32) -> vec4<f32> {
     // Never resurrect removed media, vanished lights, or residual emission.
     if all(current == vec4<f32>(0)) || all(current.rgb == vec3<f32>(0)) { return current; }
+    return temporal_blend(current, history, blend, rejection);
+}
+
+fn temporal_blend(current: vec4<f32>, history: vec4<f32>, blend: f32, rejection: f32) -> vec4<f32> {
     // Only a medium appearing or vanishing rejects history. Lighting is never
     // compared: each sample is jittered inside its froxel, so across a shaft
     // edge successive samples legitimately differ by 100%, and rejecting on
@@ -1008,12 +1002,12 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // Deterministic sampling: no per-frame or per-cell randomness, so a static
-    // camera and scene give bit-identical froxels every frame and nothing can
-    // flicker. FogMedium and phase are evaluated at the froxel centre; shadow
-    // visibility averages four fixed taps spread over the cell (2x2 across the
-    // screen, four depth strata), which replaces the old jitter without its
-    // noise. Far froxels span metres, so a single tap would alias hard.
+    // Deterministic sampling: no randomness, so nothing can flicker. FogMedium
+    // and phase are evaluated at the froxel centre; shadow visibility averages
+    // four fixed taps spread over the cell (2x2 across the screen, four depth
+    // strata), which replaces the old jitter without its noise. Far froxels
+    // span metres, so a single tap would alias hard. Where a tap is a ray, a
+    // froxel with history takes them in turn over the frames (below).
     // Moving media (smoke) are handled by advecting the history lookup along
     // the wind (see smoke_velocity), not by randomising the samples.
     let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy);
@@ -1022,7 +1016,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p = froxel_world_pos(uv, slice_norm);
     let ray_dir = normalize(p - cameras[0].position_near.xyz);
 
-    for (var k = 0u; k < 4u; k++) {
+    for (var k = 0u; k < SHAFT_TAPS; k++) {
         let sub = vec2<f32>(select(0.25, 0.75, (k & 1u) != 0u), select(0.25, 0.75, (k & 2u) != 0u));
         let dz = 0.125 + 0.25 * f32(k);
         sample_taps[k] = froxel_world_pos((vec2<f32>(gid.xy) + sub) / vec2<f32>(dims.xy),
@@ -1039,6 +1033,29 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     sample_center_dir = normalize(froxel_world_pos((vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy), slice_norm)
         - cameras[0].position_near.xyz);
     let density = medium.extinction;
+
+    var history = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    if fog_globals.history_valid != 0u && media_list.history_compatible != 0u {
+        // History stores the cell average: read it at the cell centre. Reading
+        // it at this frame's jittered position resampled the history at a
+        // random sub-froxel offset every frame, which blurred it and kept it
+        // changing even in a static scene.
+        // Smoke is the only moving medium. Its pattern at (p, t) equals the
+        // pattern at (p - v*dt, t - dt), so reading history from there is the
+        // fog equivalent of a TSR velocity buffer: the history lines up with the
+        // smoke instead of lagging behind it (ghosting) or being rejected
+        // (noise). Static media have smoke == 0 and read history in place.
+        history = sample_history(p - smoke_velocity() * (fog_globals.delta_time * medium.smoke));
+    }
+    // The taps this froxel takes this frame: all without history, else as many
+    // as its visibility asks for (`shaft_taps_a_frame`), in turn. Neighbours
+    // start on different taps, so what remains of the turn is cell-scale and
+    // `scatter_denoised` averages it.
+    if history.w >= 0.0 {
+        sample_tap_count = shaft_taps_a_frame(media_list.temporal_blend);
+        sample_was_lit = any(history.rgb > vec3<f32>(0.0));
+        sample_tap_first = (gid.x + 2u * gid.y + 3u * gid.z + fog_globals.frame * sample_tap_count) % SHAFT_TAPS;
+    }
     // Integrate the complete medium. The full-resolution composite stops at
     // each pixel's surface depth; coarse depth rejection leaks at silhouettes.
 
@@ -1062,24 +1079,15 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var result = vec4<f32>(scattering, density);
 
-    if fog_globals.history_valid != 0u && media_list.history_compatible != 0u {
-        // History stores the cell average: read it at the cell centre. Reading
-        // it at this frame's jittered position resampled the history at a
-        // random sub-froxel offset every frame, which blurred it and kept it
-        // changing even in a static scene.
-        // Smoke is the only moving medium. Its pattern at (p, t) equals the
-        // pattern at (p - v*dt, t - dt), so reading history from there is the
-        // fog equivalent of a TSR velocity buffer: the history lines up with the
-        // smoke instead of lagging behind it (ghosting) or being rejected
-        // (noise). Static media have smoke == 0 and read history in place.
-        let history_pos = froxel_world_pos((vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy),
-            (f32(gid.z) + 0.5) / f32(dims.z))
-            - smoke_velocity() * (fog_globals.delta_time * medium.smoke);
-        let hist = sample_history(history_pos);
-        if hist.w >= 0.0 {
-            // Reject history at moving smoke edges and after density changes.
-            // Stable interiors retain the low-noise lighting history.
-            result = temporal_result(result, hist, media_list.temporal_blend, media_list.history_rejection);
+    if history.w >= 0.0 {
+        // Reject history at moving smoke edges and after density changes.
+        // Stable interiors retain the low-noise lighting history.
+        // Dark on this frame's taps alone darkens the history by its share, it
+        // does not end it.
+        if sample_still_lit {
+            result = temporal_blend(result, history, media_list.temporal_blend, media_list.history_rejection);
+        } else {
+            result = temporal_result(result, history, media_list.temporal_blend, media_list.history_rejection);
         }
     }
 

@@ -11,6 +11,8 @@ default = ["gpu"]
 # server's components take their values from.
 gpu = [
     "dep:helio-light-api",
+    "dep:helio-mesh-api",
+    "dep:helio-mats",
     "dep:helio-portal-api",
     "dep:helio-scene-join",
     "dep:helio-frame-api",
@@ -26,6 +28,9 @@ host-rows = ["gpu", "dep:helio-components", "dep:pulsar_scenedb_derive", "dep:se
 
 [dependencies]
 helio-light-api = { workspace = true, optional = true }
+# What the shafts' rays meet, in a graph without shadow maps.
+helio-mesh-api = { workspace = true, optional = true }
+helio-mats = { workspace = true, optional = true }
 helio-portal-api = { workspace = true, optional = true }
 helio-components = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true, optional = true }

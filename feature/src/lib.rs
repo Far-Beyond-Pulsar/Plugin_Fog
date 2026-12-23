@@ -20,8 +20,12 @@
 //! hide — which is what made the earlier per-pixel version pixelate the geometry
 //! seen through it.
 //!
-//! Temporal reprojection is what makes one shadow tap per froxel sufficient;
-//! without it the grid is far too noisy to use.
+//! # Shadows
+//!
+//! Shafts are cut by the shadow maps, or, in a graph that draws none (the ray
+//! tier), by rays against the frame's meshes: [`VolumetricFogPass::traced`]. Both
+//! average four fixed taps a froxel; a ray costs more than a comparison, so
+//! froxels with history trace their taps in turn over the frames.
 //!
 //! # Placement
 //!
@@ -112,26 +116,68 @@ pub const FOG_MAX_FROXEL_LIGHTS: u32 = 4096;
 /// Byte offset of `ActiveMedia::light_count`.
 #[cfg(feature = "gpu")]
 const LIGHT_COUNT_OFFSET: u64 = 4;
-/// The volumetric fog shader with the snippets it reads ahead of it.
+/// The volumetric fog shader with the snippets it reads ahead of it, its
+/// shafts cut by the shadow maps.
 #[cfg(feature = "gpu")]
 pub fn shader_source() -> String {
-    let source = include_str!("../shaders/volumetric_fog.wgsl");
-    // The terrain's sun occlusion (`//!use sun_occlusion`), the frame's
-    // sun transmittance (`//!use sun_transmittance`) and the lights' row and
-    // shadow atlas, lookup and mid-air visibility (`//!use light_list`,
-    // `//!use shadow_atlas`, `//!use shadow_lookup`,
-    // `//!use shadow_visibility`) and the
-    // frame's media grid mapping (`//!use frame_media`) ahead of it; the
-    // prelude is the module's to resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{source}",
+        "{}\n{}\n{}\n{}\n{}",
+        shared_source(),
+        helio_light_api::SHADOW_ATLAS_SNIPPET.source,
+        helio_light_api::SHADOW_LOOKUP_SNIPPET.source,
+        helio_light_api::SHADOW_VISIBILITY_SNIPPET.source,
+        include_str!("../shaders/shaft_maps.wgsl"),
+    )
+}
+
+/// The same with its shafts cut by a ray a tap against the frame's meshes
+/// ([`helio_mesh_api::RayOccluders`] at group [`OCCLUDERS_GROUP`]), on a device
+/// whose material textures are bound as `binding`. Resolves
+/// [`traced_shader_snippets`].
+#[cfg(feature = "gpu")]
+pub fn traced_shader_source(binding: helio_mats::MaterialBindingConfig) -> String {
+    format!(
+        "enable wgpu_ray_query;\n{}//!use light_rays\n{}\n{}\n{}",
+        helio_mats::vg_alpha::module_header(binding),
+        helio_mesh_api::RayOccluders::bindings_wgsl(
+            binding,
+            helio_mesh_api::OccluderAlpha::OwnTable,
+            OCCLUDERS_GROUP,
+        ),
+        shared_source(),
+        include_str!("../shaders/shaft_rays.wgsl"),
+    )
+}
+
+/// What [`traced_shader_source`] resolves.
+#[cfg(feature = "gpu")]
+pub fn traced_shader_snippets() -> Vec<helio_core::shader::ShaderSnippet> {
+    let mut snippets = helio_mesh_api::RAY_OCCLUDER_SNIPPETS.to_vec();
+    snippets.extend([
+        helio_frame_api::rays::stream::SNIPPET,
+        helio_light_api::LIGHT_RAY_SNIPPET,
+    ]);
+    snippets
+}
+
+/// The bind group of the traced shafts' scene.
+#[cfg(feature = "gpu")]
+const OCCLUDERS_GROUP: u32 = 2;
+
+#[cfg(feature = "gpu")]
+fn shared_source() -> String {
+    // The terrain's sun occlusion (`//!use sun_occlusion`), the frame's
+    // sun transmittance (`//!use sun_transmittance`), the lights' row
+    // (`//!use light_list`) and the frame's media grid mapping
+    // (`//!use frame_media`) ahead of it; the prelude is the module's to
+    // resolve.
+    format!(
+        "{}\n{}\n{}\n{}\n{}\n",
         helio_frame_api::media::SNIPPET.source,
         helio_light_api::SUN_OCCLUSION_SNIPPET.source,
         helio_frame_api::lighting::sun_transmittance::SNIPPET.source,
         helio_light_api::LIGHT_LIST_SNIPPET.source,
-        helio_light_api::SHADOW_ATLAS_SNIPPET.source,
-        helio_light_api::SHADOW_LOOKUP_SNIPPET.source,
-        helio_light_api::SHADOW_VISIBILITY_SNIPPET.source,
+        include_str!("../shaders/volumetric_fog.wgsl"),
     )
 }
 
@@ -183,6 +229,11 @@ const SMOKE_PERIOD: f64 = 4096.0;
 #[cfg(feature = "gpu")]
 pub const FOG_GLOBALS_BYTES: usize = std::mem::size_of::<FogGlobals>();
 
+/// The inject group's shadow map bindings (`shaft_maps.wgsl`), absent where the
+/// shafts are traced.
+#[cfg(feature = "gpu")]
+const SHADOW_MAP_BINDINGS: [u32; 5] = [4, 5, 6, 20, 21];
+
 #[cfg(feature = "gpu")]
 pub struct VolumetricFogPass {
     /// Whether this frame can contribute fog. The graph owns the pass even when
@@ -200,6 +251,9 @@ pub struct VolumetricFogPass {
     inject_pipeline: helio_core::shader::DeferredCompute,
     integrate_pipeline: helio_core::shader::DeferredCompute,
     inject_bgl: wgpu::BindGroupLayout,
+    /// What the shafts' rays meet, where they are traced ([`Self::traced`]);
+    /// without, the shadow maps cut them.
+    occluders: Option<helio_mesh_api::RayOccluders>,
     /// Integration camera, resolved range, active-grid metadata and sampler.
     ///
     /// Deliberately *not* inject_bgl. That one binds the scattering grid as a
@@ -328,8 +382,35 @@ impl VolumetricFogPass {
         self
     }
 
+    /// Its shafts are cut by the shadow maps the frame publishes.
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = helio_core::shader::module(device, "Volumetric Fog Shader", &shader_source());
+        Self::build(device, None)
+    }
+
+    /// Its shafts are cut by rays against the frame's meshes, for a graph that
+    /// draws no shadow maps (`helio_light_api::shadows_traced`). The device has
+    /// ray queries.
+    pub fn traced(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let occluders = helio_mesh_api::RayOccluders::new(
+            device,
+            queue,
+            wgpu::ShaderStages::COMPUTE,
+            helio_mesh_api::OccluderAlpha::OwnTable,
+        );
+        Self::build(device, Some(occluders))
+    }
+
+    fn build(device: &wgpu::Device, occluders: Option<helio_mesh_api::RayOccluders>) -> Self {
+        let label = "Volumetric Fog Shader";
+        let shader = match &occluders {
+            Some(_) => helio_core::shader::module_with(
+                device,
+                label,
+                &traced_shader_source(helio_mats::MaterialBindingConfig::for_device(device)),
+                &traced_shader_snippets(),
+            ),
+            None => helio_core::shader::module(device, label, &shader_source()),
+        };
 
         let cv = wgpu::ShaderStages::COMPUTE;
         let uniform = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -383,110 +464,114 @@ impl VolumetricFogPass {
             count: None,
         };
 
+        let mut inject_entries = vec![
+            // camera
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: cv,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            uniform(1),    // fog
+            uniform(2),    // globals
+            storage_ro(3), // lights
+            storage_ro(4), // shadow matrices
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: cv,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: cv,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+            // Static casters are cached in their own atlas; lighting takes the
+            // minimum of both, and so must the medium or shafts ignore walls.
+            wgpu::BindGroupLayoutEntry {
+                binding: 20,
+                visibility: cv,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // Coloured transmittance of translucent casters (stained glass).
+            wgpu::BindGroupLayoutEntry {
+                binding: 21,
+                visibility: cv,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // The sun's occlusion by terrain outside the shadow maps.
+            wgpu::BindGroupLayoutEntry {
+                binding: 22,
+                visibility: cv,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            uniform(23),
+            storage_ro(26),
+            // The clouds' shadow along the sun.
+            wgpu::BindGroupLayoutEntry {
+                binding: 24,
+                visibility: cv,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            uniform(25),
+            tex3d(7), // scatter history
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: cv,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            storage3d(9),   // scatter out
+            storage_ro(14), // global world media
+            storage_ro(15), // local world media
+            storage_rw(19), // per-cluster light lists
+            wgpu::BindGroupLayoutEntry {
+                binding: 12,
+                visibility: cv,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ];
+        if occluders.is_some() {
+            inject_entries.retain(|entry| !SHADOW_MAP_BINDINGS.contains(&entry.binding));
+        }
         let inject_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Volumetric Fog Inject BGL"),
-            entries: &[
-                // camera
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                uniform(1),    // fog
-                uniform(2),    // globals
-                storage_ro(3), // lights
-                storage_ro(4), // shadow matrices
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-                // Static casters are cached in their own atlas; lighting takes the
-                // minimum of both, and so must the medium or shafts ignore walls.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 20,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                // Coloured transmittance of translucent casters (stained glass).
-                wgpu::BindGroupLayoutEntry {
-                    binding: 21,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                // The sun's occlusion by terrain outside the shadow maps.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 22,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                uniform(23),
-                storage_ro(26),
-                // The clouds' shadow along the sun.
-                wgpu::BindGroupLayoutEntry {
-                    binding: 24,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                uniform(25),
-                tex3d(7), // scatter history
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                storage3d(9),   // scatter out
-                storage_ro(14), // global world media
-                storage_ro(15), // local world media
-                storage_rw(19), // per-cluster light lists
-                wgpu::BindGroupLayoutEntry {
-                    binding: 12,
-                    visibility: cv,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
+            entries: &inject_entries,
         });
         let resolve_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Fog SceneDB Resolve BGL"),
@@ -533,9 +618,19 @@ impl VolumetricFogPass {
             entries: &[tex3d(0), storage3d(1)],
         });
 
+        let cull_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Fog Cluster Lights PL"),
+            bind_group_layouts: &[Some(&inject_bgl)],
+            immediate_size: 0,
+        });
+        // Group 1 is the integration's alone.
+        let inject_groups = match &occluders {
+            Some(occluders) => vec![Some(&inject_bgl), None, Some(occluders.layout())],
+            None => vec![Some(&inject_bgl)],
+        };
         let inject_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Volumetric Fog Inject PL"),
-            bind_group_layouts: &[Some(&inject_bgl)],
+            bind_group_layouts: &inject_groups,
             immediate_size: 0,
         });
         let integrate_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -569,7 +664,7 @@ impl VolumetricFogPass {
             &device,
             wgpu::ComputePipelineDescriptor {
                 label: Some("Fog Cluster Lights"),
-                layout: Some(&inject_pl),
+                layout: Some(&cull_pl),
                 module: &shader,
                 entry_point: Some("cs_cull"),
                 compilation_options: Default::default(),
@@ -717,6 +812,7 @@ impl VolumetricFogPass {
                 ..Default::default()
             });
         Self {
+            occluders,
             active: true,
             timing_query: None,
             classify_pipeline,
@@ -873,6 +969,10 @@ impl RenderPass for VolumetricFogPass {
     }
 
     fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
+        if self.occluders.is_some() {
+            helio_mesh_api::RayOccluders::declare(builder);
+            return;
+        }
         builder.read_optional(helio_light_api::SHADOW_ATLAS);
         builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
         builder.read_optional(helio_light_api::SHADOW_TRANSMITTANCE);
@@ -1194,100 +1294,100 @@ impl RenderPass for VolumetricFogPass {
         }
 
         if self.inject_bg[write_idx].is_none() {
+            let mut entries = vec![
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: global_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: local_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: self.clusters_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: self.active_media_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.fog_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.globals_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: lights_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: shadow_matrices.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(shadow_atlas),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(static_shadow_atlas),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 21,
+                    resource: wgpu::BindingResource::TextureView(transmittance),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 22,
+                    resource: wgpu::BindingResource::TextureView(sun_occlusion.0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 23,
+                    resource: sun_occlusion.1.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 26,
+                    resource: sun_occlusion.2.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 24,
+                    resource: wgpu::BindingResource::TextureView(cloud_shadow.0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 25,
+                    resource: cloud_shadow.1.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&self.scatter_view[history_idx]),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(&self.scatter_view[write_idx]),
+                },
+            ];
+            if self.occluders.is_some() {
+                entries.retain(|entry| !SHADOW_MAP_BINDINGS.contains(&entry.binding));
+            }
             self.inject_bg[write_idx] =
                 Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Volumetric Fog Inject BG"),
                     layout: &self.inject_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 14,
-                            resource: global_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 15,
-                            resource: local_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 19,
-                            resource: self.clusters_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 12,
-                            resource: self.active_media_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: camera_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: self.fog_uniform_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: self.globals_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: lights_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: shadow_matrices.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: wgpu::BindingResource::TextureView(shadow_atlas),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 20,
-                            resource: wgpu::BindingResource::TextureView(static_shadow_atlas),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 21,
-                            resource: wgpu::BindingResource::TextureView(transmittance),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 22,
-                            resource: wgpu::BindingResource::TextureView(sun_occlusion.0),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 23,
-                            resource: sun_occlusion.1.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 26,
-                            resource: sun_occlusion.2.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 24,
-                            resource: wgpu::BindingResource::TextureView(cloud_shadow.0),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 25,
-                            resource: cloud_shadow.1.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 7,
-                            resource: wgpu::BindingResource::TextureView(
-                                &self.scatter_view[history_idx],
-                            ),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 8,
-                            resource: wgpu::BindingResource::Sampler(&self.linear_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 9,
-                            resource: wgpu::BindingResource::TextureView(
-                                &self.scatter_view[write_idx],
-                            ),
-                        },
-                    ],
+                    entries: &entries,
                 }));
         }
 
@@ -1344,6 +1444,7 @@ impl RenderPass for VolumetricFogPass {
             return Ok(());
         };
 
+        let occluders = self.occluders.as_ref().map(|rays| rays.bind_group(ctx));
         let mut cmds = ctx.graphics_cmds();
 
         if let Some(query) = &self.timing_query {
@@ -1393,6 +1494,9 @@ impl RenderPass for VolumetricFogPass {
             });
             cpass.set_pipeline(&self.inject_pipeline);
             cpass.set_bind_group(0, inject_bg, &[]);
+            if let Some(occluders) = &occluders {
+                cpass.set_bind_group(OCCLUDERS_GROUP, occluders, &[]);
+            }
             cpass.dispatch_workgroups_indirect(&self.indirect_buf, 0);
         }
 
@@ -1510,7 +1614,7 @@ mod light_bound_tests {
 
     #[test]
     fn the_fog_reads_the_shadow_maps_through_the_lights_snippet_only() {
-        let source = include_str!("../shaders/volumetric_fog.wgsl");
+        let source = include_str!("../shaders/shaft_maps.wgsl");
         assert!(source.contains("shadow_map_lit("));
         // A comparison of its own would be a second copy of the lookup.
         assert!(!source.contains("budget_compare("));
