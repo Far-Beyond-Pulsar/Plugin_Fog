@@ -1269,11 +1269,10 @@ impl RenderPass for RayFogPass {
                     registry.buffer_binding(helio_light_api::SUN_OCCLUSION_PAGES),
                 ) {
                     (Some(maps), Some(frame), Some(pages)) => (maps, frame, pages),
-                    _ => (
-                        &no_sun_occlusion.0,
-                        &no_sun_occlusion.1,
-                        &no_sun_occlusion.2,
-                    ),
+                    _ => {
+                        let (maps, pages, frame) = no_sun_occlusion;
+                        (maps, frame, pages)
+                    }
                 };
                 reach_buffers.extend([(3, frame), (5, pages)]);
                 reach_views.push((4, maps));
