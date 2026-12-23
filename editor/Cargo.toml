@@ -12,6 +12,8 @@ fog_component = { workspace = true }
 # The level editor UI the root registers through its extension points
 # (`ui_level_editor::extend`).
 ui_level_editor = { workspace = true }
+# The editor's text (`locales/`).
+rust-i18n = { workspace = true }
 
 [lints]
 workspace = true
