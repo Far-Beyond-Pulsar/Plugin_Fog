@@ -1,62 +1,34 @@
-//!use frame_ray_stream
-//!use mesh_ray_rows
-//!use mesh_vertex_decode
-//!use mesh_ray_surface
-//!use mesh_ray_cut_out
+// Ray fog's light past the frame's meshes, by one ray (`//!use
+// ray_fog_light_reach`, with `helio_mesh_api::RayOccluders` at group 1, `//!use
+// light_rays`, `//!use mesh_ray_occlusion` and `//!use sun_occlusion`), and for
+// the sun past what `//!use ray_fog_map_reach` holds: nothing, unless the
+// project asks for the maps (`RayFogSettings::sun_maps`).
+@group(0) @binding(3) var<uniform> sun_occlusion_frame: SunOcclusionFrame;
+@group(0) @binding(4) var sun_occlusion_maps: texture_2d<f32>;
+@group(0) @binding(5) var<storage, read> sun_occlusion_pages: array<u32>;
 
-// ── Ray fog's rays against the traced scene ──────────────────────────────────
-//
-// One first-hit ray from a sample towards a light, appended to the ray tier's
-// march (`march_rt_source`; `acc_struct` is the march's). Opaque triangles
-// commit in hardware and are never candidates. A cut-out (leaves, a fence: a
-// non-opaque row flagged `RAY_INSTANCE_MASKED`) is a candidate, and stops the
-// ray only where its material's alpha says the surface is, from either side,
-// by the meshes' own test (`cut_out_shadow`), as the sun's surface rays cut
-// it. Other non-opaque triangles (glass sheets, canopy volumes) let the light
-// through. With no cut-out in the scene no material or texture is read.
+fn light_reach_provided() -> f32 { return 1.0; }
 
-// The meshes' ray rows and pools (`mesh_ray_surface`, helio-mesh-api); one-row
-// stand-ins without the meshes. Group 2 is the cut-outs' alpha
-// (`helio_mats::vg_alpha`), declared in front of this module.
-@group(1) @binding(0) var<storage, read> instances: array<RayInstance>;
-@group(1) @binding(1) var<storage, read> vertices: array<u32>;
-@group(1) @binding(2) var<storage, read> indices: array<u32>;
-@group(1) @binding(3) var<storage, read> proxy_vertices: array<f32>;
-@group(1) @binding(4) var<storage, read> proxy_indices: array<u32>;
-@group(1) @binding(5) var<storage, read> skinned_vertices: array<u32>;
-
-// Candidates one ray looks at, at most (cut-outs, sheets and volumes); a ray
-// that meets more is blocked. At most `MAX_CUT_OUTS` of them are alpha-tested.
-const RAY_FOG_CANDIDATES: u32 = 32u;
-
-// Whether something stands between `origin` and `t_max` metres along unit `dir`.
-fn ray_fog_blocked(origin: vec3<f32>, dir: vec3<f32>, t_max: f32) -> bool {
-    var rq: ray_query;
-    rayQueryInitialize(&rq, acc_struct, RayDesc(0x04u, 0xffu, 0.01, t_max, origin, dir));
-    var candidates = 0u;
-    var cut_outs = 0u;
-    while rayQueryProceed(&rq) {
-        if candidates >= RAY_FOG_CANDIDATES {
-            rayQueryTerminate(&rq);
-            rays_cut++;
-            return true;
-        }
-        candidates++;
-        let hit = rayQueryGetCandidateIntersection(&rq);
-        if !is_cut_out(ray_row(hit)) { continue; }
-        cut_outs++;
-        if cut_outs > MAX_CUT_OUTS {
-            rayQueryTerminate(&rq);
-            rays_cut++;
-            return true;
-        }
-        // A point ray (footprint 0, so no stochastic mip): the finest alpha
-        // against the cutoff, as the sun's surface rays test it; the frames'
-        // jitter integrates the pixel.
-        if cut_out_shadow(hit, dir, 0.0, 0u) {
-            rayQueryTerminate(&rq);
-            return true;
-        }
+// Past the meshes (cut-outs by their alpha at a pixel's width, glass by its
+// tint), and for a sun past the terrain its occlusion map holds.
+fn light_reach(light: GpuLight, p: vec3<f32>) -> vec3<f32> {
+    if !light_traces_shadows(light) { return vec3<f32>(1.0); }
+    let from_eye = p - cameras[0].position_near.xyz;
+    // A grid pixel's width at `p`.
+    let width = length(from_eye) * 2.0 / (cameras[0].proj[1][1] * f32(g.low_size.y));
+    let ray = light_shadow_ray(light, light_arrival(light, p), p, width, MIN_LIGHT_DISTANCE);
+    var through = vec3<f32>(1.0);
+    let cull = mesh_ray_cull(ray);
+    if ray.t_max > 0.0 && cull.x != 0u {
+        let past = mesh_ray_through(ray, helio_pcg(bitcast<u32>(p.x) ^ helio_pcg(bitcast<u32>(p.z) ^ g.frame)), cull);
+        through = past.through;
+        rays_cut += u32(past.cut);
     }
-    return rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+    if light_is_sun(light) && any(through > vec3<f32>(0.0)) {
+        if sun_occlusion_frame.info.x > 0.0 {
+            through *= sun_occlusion_point(from_eye, max(length(from_eye) * 0.02, 0.25));
+        }
+        through *= map_reach(light, p);
+    }
+    return through;
 }

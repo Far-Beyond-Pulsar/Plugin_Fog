@@ -40,7 +40,12 @@ impl Feature for FogFeature {
                         .setting::<FogSettings>()
                         .copied()
                         .unwrap_or_default();
-                    let pass = VolumetricFogPass::new(build.env.device)
+                    let pass = if helio_light_api::shadows_traced(build.env) {
+                        VolumetricFogPass::traced(build.env.device, build.env.queue)
+                    } else {
+                        VolumetricFogPass::new(build.env.device)
+                    };
+                    let pass = pass
                         .with_settings(build.env.device, &settings)
                         .with_sun_transmittance(sun_transmittance::current(build.env));
                     build.graph.add_pass(Box::new(pass));
@@ -65,7 +70,7 @@ impl Feature for FogFeature {
                 "Composites the fog over the scene colour into the fogged colour.",
                 |build| {
                     let input = color::current(build.env);
-                    // The froxels read the maps out to the fog's distance, against
+                    // Untraced, the froxels read the maps out to the fog's distance, against
                     // the sky too. A view row may ask for another distance, which
                     // only the GPU resolves; the project's is what the cascades cover.
                     let distance = build
@@ -75,14 +80,15 @@ impl Feature for FogFeature {
                         .unwrap_or_default()
                         .row
                         .max_distance;
-                    let reader = build
-                        .env
-                        .shared(helio_light_api::ShadowAtlasDemand::default)
-                        .media_reader();
-                    let pass =
+                    let mut pass =
                         FogCompositePass::with_format(build.env.device, build.env.scene_format())
-                            .with_color_input(input)
-                            .with_media_reach(reader, distance);
+                            .with_color_input(input);
+                    if !helio_light_api::shadows_traced(build.env) {
+                        let demand = build
+                            .env
+                            .shared(helio_light_api::ShadowAtlasDemand::default);
+                        pass = pass.with_media_reach(demand.media_reader(), distance);
+                    }
                     build.graph.add_pass(Box::new(pass));
                     color::advance_aliasing(build.env, FOGGED_HDR, input);
                     Ok(())
