@@ -115,6 +115,48 @@ target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/fog/tests/scene_rows.rs"
 status = "verified"
 
+[[schema]]
+type = "GlobalFogComponent"
+path = "helio_pass_volumetric_fog::host_rows::GlobalFogComponent"
+buffers = ["global_fog_media"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "standalone hosts' scenes (the Helio plugins' examples)"
+owner = "helio_pass_volumetric_fog::host_rows"
+disposition = "standalone-host row: behind the crate's host-rows feature, for Helio's standalone hosts; the engine derives these rows from its own components, so it is never written in a level's World"
+target_contract = "Phase 4; plugin-migration.md (host rows for standalone hosts)"
+test = "none: no test names this row; same_layout! checks its layout against the contract row at compile time"
+status = "unverified"
+
+[[schema]]
+type = "LocalFogVolumeComponent"
+path = "helio_pass_volumetric_fog::host_rows::LocalFogVolumeComponent"
+buffers = ["local_fog_media"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "standalone hosts' scenes (the Helio plugins' examples)"
+owner = "helio_pass_volumetric_fog::host_rows"
+disposition = "standalone-host row: behind the crate's host-rows feature, for Helio's standalone hosts; the engine derives these rows from its own components, so it is never written in a level's World"
+target_contract = "Phase 4; plugin-migration.md (host rows for standalone hosts)"
+test = "none: no test names this row; same_layout! checks its layout against the contract row at compile time"
+status = "unverified"
+
+[[schema]]
+type = "VolumetricFogSettingsComponent"
+path = "helio_pass_volumetric_fog::host_rows::VolumetricFogSettingsComponent"
+buffers = ["volumetric_fog_settings"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "standalone hosts' scenes (the Helio plugins' examples)"
+owner = "helio_pass_volumetric_fog::host_rows"
+disposition = "standalone-host row: behind the crate's host-rows feature, for Helio's standalone hosts; the engine derives these rows from its own components, so it is never written in a level's World"
+target_contract = "Phase 4; plugin-migration.md (host rows for standalone hosts)"
+test = "none: no test names this row; same_layout! checks its layout against the contract row at compile time"
+status = "unverified"
+
 # ── GPU buffer keys ─────────────────────────────────────────────
 
 [[buffer]]
