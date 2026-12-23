@@ -35,63 +35,85 @@
 //! The graph's texture pool is 2D-only, so the three 3D textures are owned here
 //! and handed to later passes via [`RenderPass::publish`].
 
+#[cfg(feature = "gpu")]
 pub mod feature;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
+#[cfg(feature = "gpu")]
 mod settings;
+#[cfg(feature = "gpu")]
 pub use settings::{FogSettings, FOG};
+#[cfg(feature = "gpu")]
 pub mod scene_rows;
+#[cfg(feature = "gpu")]
 pub use feature::FogFeature;
+#[cfg(feature = "gpu")]
 pub use scene_rows::FogRowSources;
+#[cfg(feature = "gpu")]
 mod fog_composite;
+#[cfg(feature = "gpu")]
 pub use fog_composite::{FogCompositePass, FOGGED_HDR, FOGGED_HDR_FORMAT};
 
 /// The integrated medium and its parameters, published as the frame's
 /// participating media (`helio_frame_api::media`).
+#[cfg(feature = "gpu")]
 pub const FOG_ACCUM: &str = "fog_accum";
+#[cfg(feature = "gpu")]
 pub const FOG_PARAMETERS: &str = "fog_parameters";
 
+#[cfg(feature = "gpu")]
 use bytemuck::{Pod, Zeroable};
+#[cfg(feature = "gpu")]
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
+#[cfg(feature = "gpu")]
 use helio_frame_api::lighting::sun_transmittance::{self, SunTransmittance};
 
 pub mod components;
-pub use components::{
-    GlobalFogRow, LocalFogVolumeRow, VolumetricFogSettingsRow, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA,
-    VOLUMETRIC_FOG_SETTINGS,
-};
+pub use components::*;
 
 /// Froxel grid dimensions.
 ///
 /// Maximum screen footprint and 128 logarithmic slices, adjusted for aspect.
 /// The economical tier lights half the extent on every axis (1/8 the froxels).
 /// Both tiers share maximum-size allocations (~60.75 MiB at 16:9).
+#[cfg(feature = "gpu")]
 const FROXEL_W: u32 = 192;
+#[cfg(feature = "gpu")]
 const FROXEL_H: u32 = 108;
+#[cfg(feature = "gpu")]
 const FROXEL_D: u32 = 128;
 
+#[cfg(feature = "gpu")]
 const WG_X: u32 = 8;
+#[cfg(feature = "gpu")]
 const WG_Y: u32 = 8;
 
 /// Weight of the current frame in the temporal blend.
 ///
 /// Lighting edits and discontinuities override this weight and reject history.
+#[cfg(feature = "gpu")]
 const TEMPORAL_BLEND: f32 = 0.05;
 
+#[cfg(feature = "gpu")]
 const FMT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// `ActiveMedia` up to its trailing `lights` array: 32 header words plus the
 /// volume, global and local lists of 64 each (volumetric_fog.wgsl).
+#[cfg(feature = "gpu")]
 const ACTIVE_MEDIA_HEADER_BYTES: u64 = (32 + 64 * 2) * 4;
 /// Stride of a `"scene_lights"` row (the lights' `GpuLight`).
+#[cfg(feature = "gpu")]
 const LIGHT_ROW_BYTES: u64 = helio_light_api::GPU_LIGHT_BYTES as u64;
 /// The most lights a froxel reads when more than its cluster holds (64) reach
 /// it: the first of the frame's fog lights in row order. Far past any authored
 /// scene; a frame that has more is reported by the pass's diagnostics.
+#[cfg(feature = "gpu")]
 pub const FOG_MAX_FROXEL_LIGHTS: u32 = 4096;
 /// Byte offset of `ActiveMedia::light_count`.
+#[cfg(feature = "gpu")]
 const LIGHT_COUNT_OFFSET: u64 = 4;
 /// The volumetric fog shader with the snippets it reads ahead of it.
+#[cfg(feature = "gpu")]
 pub fn shader_source() -> String {
     let source = include_str!("../shaders/volumetric_fog.wgsl");
     // The terrain's sun occlusion (`//!use sun_occlusion`), the frame's
@@ -114,6 +136,7 @@ pub fn shader_source() -> String {
 }
 
 /// Preserve approximately square screen tiles, bounded by the tier's budget.
+#[cfg(feature = "gpu")]
 pub fn froxel_dimensions(width: u32, height: u32, quality: u32) -> [u32; 3] {
     let aspect = width.max(1) as f64 / height.max(1) as f64;
     let (w, h, d) = (192u32, 108u32, 128u32);
@@ -125,6 +148,7 @@ pub fn froxel_dimensions(width: u32, height: u32, quality: u32) -> [u32; 3] {
     high.map(|value| value / if quality == 0 { 2 } else { 1 })
 }
 
+#[cfg(feature = "gpu")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct FogGlobals {
@@ -151,12 +175,15 @@ struct FogGlobals {
 
 /// Smoke noise repeats every this many metres of world position, so the frame
 /// origin's phase in it is exact in f32 however far the origin is.
+#[cfg(feature = "gpu")]
 const SMOKE_PERIOD: f64 = 4096.0;
 
 /// Bytes of the pass's globals uniform (binding 2), for callers that bind
 /// the fog shader directly.
+#[cfg(feature = "gpu")]
 pub const FOG_GLOBALS_BYTES: usize = std::mem::size_of::<FogGlobals>();
 
+#[cfg(feature = "gpu")]
 pub struct VolumetricFogPass {
     /// Whether this frame can contribute fog. The graph owns the pass even when
     /// the scene has no fog, so avoid dispatching the full froxel grid in that
@@ -247,6 +274,7 @@ pub struct VolumetricFogPass {
     previous_camera: Option<helio_core::GpuCameraUniforms>,
 }
 
+#[cfg(feature = "gpu")]
 fn make_grid(
     device: &wgpu::Device,
     label: &str,
@@ -273,6 +301,7 @@ fn make_grid(
     (tex, view)
 }
 
+#[cfg(feature = "gpu")]
 impl VolumetricFogPass {
     /// Computes views without a settings row of their own as `settings` says:
     /// the row goes in the view-settings buffer the pass binds when nothing
@@ -812,10 +841,12 @@ impl VolumetricFogPass {
 }
 
 /// Whether `camera` projects in parallel (`proj`'s `w` row is `0 0 0 1`).
+#[cfg(feature = "gpu")]
 fn orthographic(camera: &helio_core::GpuCameraUniforms) -> bool {
     camera.proj[15] == 1.0
 }
 
+#[cfg(feature = "gpu")]
 impl RenderPass for VolumetricFogPass {
     fn scene_buffers(&self) -> &'static [&'static str] {
         &[helio_light_api::LIGHT_LIST]
@@ -1403,6 +1434,7 @@ impl RenderPass for VolumetricFogPass {
 }
 
 /// Reads `ActiveMedia::light_count` of the previous frame without waiting.
+#[cfg(feature = "gpu")]
 #[derive(Default)]
 struct LightCountReadback {
     staging: Option<wgpu::Buffer>,
@@ -1411,6 +1443,7 @@ struct LightCountReadback {
     count: u32,
 }
 
+#[cfg(feature = "gpu")]
 impl LightCountReadback {
     fn update(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, media: Option<&wgpu::Buffer>) {
         if self.in_flight {
@@ -1452,6 +1485,7 @@ impl LightCountReadback {
 }
 
 /// The report of a frame whose fog lights exceed what a crowded froxel reads.
+#[cfg(feature = "gpu")]
 fn light_cut_warning(count: u32) -> Option<String> {
     (count > FOG_MAX_FROXEL_LIGHTS).then(|| {
         format!(
@@ -1492,6 +1526,7 @@ mod light_bound_tests {
 
 /// 1×1 zeroed transmittance array. The shadow pass stores 1 - T, so zero
 /// filters nothing when no shadow pass publishes a layer.
+#[cfg(feature = "gpu")]
 fn clear_transmittance(device: &wgpu::Device) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
