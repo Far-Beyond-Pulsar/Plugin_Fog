@@ -696,6 +696,16 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
         binding: 25,
         resource: no_cloud_frame.as_entire_binding(),
     });
+    // No atmosphere: a zeroed sky frame.
+    let no_sky = buffer(
+        &device,
+        &[0; helio_frame_api::lighting::sky::SKY_FRAME_BYTES as usize],
+        wgpu::BufferUsages::UNIFORM,
+    );
+    entries.push(wgpu::BindGroupEntry {
+        binding: 27,
+        resource: no_sky.as_entire_binding(),
+    });
     let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &probe.get_bind_group_layout(0),

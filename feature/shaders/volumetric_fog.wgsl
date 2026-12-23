@@ -1,6 +1,7 @@
 //!use helio_prelude
 //!use sun_occlusion
 //!use sun_transmittance
+//!use frame_sky
 //!use light_list
 //
 // Volumetric fog — froxel grid (Hillaire, "Physically Based and Unified Volumetric
@@ -94,6 +95,9 @@ struct FogGlobals {
 // frame zero when no clouds are published.
 @group(0) @binding(24) var               sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(25) var<uniform>      sun_transmittance_frame: SunTransmittanceFrame;
+// The frame's sky, for the air the sun's light crosses on its way to the
+// medium (`sun_air`); zeroed when the frame has no atmosphere.
+@group(0) @binding(27) var<uniform>      sky_frame: SkyFrame;
 /// Previous frame's scattering grid, for temporal reprojection.
 @group(0) @binding(7) var                scatter_history: texture_3d<f32>;
 @group(0) @binding(8) var                linear_samp:     sampler;
@@ -716,6 +720,15 @@ fn shaft_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
     return lit;
 }
 
+/// What the atmosphere leaves of a directional light on its way to `p`, by
+/// channel: what surfaces take (`light_air` in the lights' `light_incidence`),
+/// so a medium and the ground under it are lit by one sun. 1 for the other
+/// lights, for a sun of another space (`light_space`) and without an atmosphere.
+fn sun_air(light: GpuLight, p: vec3<f32>, to_light: vec3<f32>) -> vec3<f32> {
+    if light.light_type != LIGHT_DIRECTIONAL || light_space(light) != 0u { return vec3<f32>(1.0); }
+    return sky_transmittance_towards(sky_frame, (p - cameras[0].position_near.xyz) * 0.001, to_light);
+}
+
 /// Where the light toward `light` is looked up for a sample at `p0`: slid
 /// toward it by about one froxel. Fog has no surface normal to offset along, so
 /// a sample lying in or near a caster (the floor under a local volume, a mesh
@@ -894,7 +907,7 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
     if all(vis <= vec3<f32>(0.0)) || atten <= 0.0 { return vec3<f32>(0); }
     let scatter = multiple_scattering(medium_transmittance(eval_pos, to_light, shadow_distance), cos_theta, g);
 
-    let radiance = light.color_intensity.rgb * light.color_intensity.w;
+    let radiance = light.color_intensity.rgb * light.color_intensity.w * sun_air(light, p, to_light);
     return radiance * atten * scatter * vis
         * light.god_rays_weight * light.god_rays_exposure * light.god_rays_density;
 }

@@ -19,6 +19,7 @@ use helio_core::{
     Result as HelioResult,
 };
 use helio_frame_api::gbuffer;
+use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_FRAME_BYTES, SKY_SNIPPET};
 use pulsar_scenedb::gpu::BufferKey;
 
 use crate::{RayFogSettings, RAY_FOGGED_HDR, RAY_FOG_GLOBAL, RAY_FOG_VOLUMES, RAY_FOG_WIND};
@@ -82,8 +83,9 @@ const STAT_PROVIDER_RAYS: &str = "ray_fog.provider_rays";
 /// Grid pixels whose scattering was not a number (a broken light or row).
 const STAT_NONFINITE: &str = "ray_fog.nonfinite";
 
-/// The shader's `Resolved`, in bytes: eight words, the light counts and lists, the volumes.
-pub(crate) const RESOLVED_BYTES: u64 = (8 + 64 + 512 + 64) * 4;
+/// The shader's `Resolved`, in bytes: eight words, the light counts and lists, the volumes,
+/// the air before each sun.
+pub(crate) const RESOLVED_BYTES: u64 = (8 + 64 + 512 + 64 + 8) * 4;
 
 /// The Problems panel's line when volumes were left out.
 pub(crate) fn volume_warning(dropped: u64, rows_full: bool) -> Option<String> {
@@ -303,6 +305,8 @@ pub struct RayFogPass {
     fallback_global: wgpu::Buffer,
     fallback_volumes: wgpu::Buffer,
     fallback_wind: wgpu::Buffer,
+    /// No atmosphere: a zeroed sky frame, through which the suns arrive whole.
+    fallback_sky: wgpu::Buffer,
     no_stats: wgpu::Buffer,
     fallback_shadow: wgpu::TextureView,
     fallback_shadow_cleared: bool,
@@ -425,9 +429,10 @@ fn half_to_f32(bits: u16) -> f32 {
 
 impl RayFogPass {
     /// The snippets the march's shader reads on the shadow-atlas path.
-    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 7] {
+    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 8] {
         [
             helio_light_api::LIGHT_LIST_SNIPPET,
+            SKY_SNIPPET,
             MAPPED_SNIPPET,
             MAPS_SNIPPET,
             helio_light_api::SHADOW_ATLAS_SNIPPET,
@@ -444,6 +449,7 @@ impl RayFogPass {
         snippets.extend([
             helio_frame_api::rays::stream::SNIPPET,
             helio_light_api::LIGHT_LIST_SNIPPET,
+            SKY_SNIPPET,
             helio_light_api::LIGHT_RAY_SNIPPET,
             helio_light_api::SUN_OCCLUSION_SNIPPET,
             helio_foliage_api::WIND_SNIPPET,
@@ -555,6 +561,7 @@ impl RayFogPass {
             storage_texture_entry(15, DEPTH_FORMAT, d2),
             buffer_entry(16, compute, rw),
             buffer_entry(17, compute, ro),
+            buffer_entry(22, compute, uniform),
         ];
         if let LightReach::Rays { .. } = &reach {
             march_entries.extend([
@@ -805,6 +812,12 @@ impl RayFogPass {
             fallback_global: buffer(device, "Ray Fog No Global Row", 64, storage),
             fallback_volumes: buffer(device, "Ray Fog No Volume Row", 160, storage),
             fallback_wind: buffer(device, "Ray Fog No Wind", 48, storage),
+            fallback_sky: buffer(
+                device,
+                "Ray Fog No Sky",
+                SKY_FRAME_BYTES,
+                wgpu::BufferUsages::UNIFORM,
+            ),
             no_stats: buffer(
                 device,
                 "Ray Fog No Stats",
@@ -1034,6 +1047,7 @@ impl RenderPass for RayFogPass {
         if let Some(alias) = self.alias {
             builder.read(alias);
         }
+        builder.read_optional(SKY_FRAME);
         if let LightReach::Rays { .. } = &self.reach {
             helio_mesh_api::RayOccluders::declare(builder);
             builder.read_optional(helio_light_api::SUN_OCCLUSION_MAPS);
@@ -1253,6 +1267,9 @@ impl RenderPass for RayFogPass {
         let global_rows = scene(RAY_FOG_GLOBAL, &self.fallback_global);
         let volume_rows = scene(RAY_FOG_VOLUMES, &self.fallback_volumes);
         let wind = scene(RAY_FOG_WIND, &self.fallback_wind);
+        let sky_frame = registry
+            .get::<&wgpu::Buffer>(ResourceKey::new(SKY_FRAME))
+            .unwrap_or(&self.fallback_sky);
 
         // What the rays read: bindings 3 to 5 and the traced scene's own group.
         let mut reach_buffers = Vec::new();
@@ -1307,6 +1324,7 @@ impl RenderPass for RayFogPass {
             (10, &self.resolved),
             (16, &stats_buffer),
             (17, &wind),
+            (22, sky_frame),
         ];
         buffers.extend(reach_buffers);
         let t = self.targets.as_ref().unwrap();

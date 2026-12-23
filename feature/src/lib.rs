@@ -70,6 +70,8 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(feature = "gpu")]
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 #[cfg(feature = "gpu")]
+use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_FRAME_BYTES, SKY_SNIPPET};
+#[cfg(feature = "gpu")]
 use helio_frame_api::lighting::sun_transmittance::{self, SunTransmittance};
 
 pub mod components;
@@ -167,15 +169,16 @@ const OCCLUDERS_GROUP: u32 = 2;
 #[cfg(feature = "gpu")]
 fn shared_source() -> String {
     // The terrain's sun occlusion (`//!use sun_occlusion`), the frame's
-    // sun transmittance (`//!use sun_transmittance`), the lights' row
-    // (`//!use light_list`) and the frame's media grid mapping
-    // (`//!use frame_media`) ahead of it; the prelude is the module's to
-    // resolve.
+    // sun transmittance (`//!use sun_transmittance`) and sky
+    // (`//!use frame_sky`), the lights' row (`//!use light_list`) and
+    // the frame's media grid mapping (`//!use frame_media`) ahead of it; the
+    // prelude is the module's to resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n",
         helio_frame_api::media::SNIPPET.source,
         helio_light_api::SUN_OCCLUSION_SNIPPET.source,
         helio_frame_api::lighting::sun_transmittance::SNIPPET.source,
+        SKY_SNIPPET.source,
         helio_light_api::LIGHT_LIST_SNIPPET.source,
         include_str!("../shaders/volumetric_fog.wgsl"),
     )
@@ -292,6 +295,8 @@ pub struct VolumetricFogPass {
     /// (the clouds' shadow), if any; and what stands in for none.
     sun_transmittance: Option<SunTransmittance>,
     fallback_sun_transmittance: (wgpu::TextureView, wgpu::Buffer),
+    /// No atmosphere: a zeroed sky frame, through which the sun arrives whole.
+    fallback_sky: wgpu::Buffer,
 
     /// Ping-ponged scattering grids: one is read as history while the other is
     /// written. Sampling and storing to one texture in a single dispatch is a
@@ -305,7 +310,7 @@ pub struct VolumetricFogPass {
     write_idx: usize,
 
     inject_bg: [Option<wgpu::BindGroup>; 2],
-    inject_bg_key: Option<[wgpu::Buffer; 6]>,
+    inject_bg_key: Option<[wgpu::Buffer; 7]>,
     inject_shadow: Option<(
         wgpu::TextureView,
         wgpu::TextureView,
@@ -544,7 +549,8 @@ impl VolumetricFogPass {
                 count: None,
             },
             uniform(25),
-            tex3d(7), // scatter history
+            uniform(27), // the frame's sky
+            tex3d(7),    // scatter history
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
                 visibility: cv,
@@ -866,6 +872,12 @@ impl VolumetricFogPass {
             ),
             sun_transmittance: None,
             fallback_sun_transmittance: sun_transmittance::stand_in(device),
+            fallback_sky: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Fog No Sky"),
+                size: SKY_FRAME_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: false,
+            }),
             inject_pipeline,
             integrate_pipeline,
             inject_bgl,
@@ -969,6 +981,7 @@ impl RenderPass for VolumetricFogPass {
     }
 
     fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
+        builder.read_optional(SKY_FRAME);
         if self.occluders.is_some() {
             helio_mesh_api::RayOccluders::declare(builder);
             return;
@@ -1180,6 +1193,11 @@ impl RenderPass for VolumetricFogPass {
                 &self.fallback_sun_transmittance.1,
             ));
 
+        let sky_frame = ctx
+            .registry
+            .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(SKY_FRAME))
+            .unwrap_or(&self.fallback_sky);
+
         let camera_buf = ctx.camera;
         let lights_buf = ctx
             .scene_buffers
@@ -1213,6 +1231,7 @@ impl RenderPass for VolumetricFogPass {
             global_buf.clone(),
             local_buf.clone(),
             settings_buf.clone(),
+            sky_frame.clone(),
         ];
         if self.inject_bg_key.as_ref() != Some(&key)
             || self
@@ -1362,6 +1381,10 @@ impl RenderPass for VolumetricFogPass {
                 wgpu::BindGroupEntry {
                     binding: 25,
                     resource: cloud_shadow.1.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 27,
+                    resource: sky_frame.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
