@@ -1,7 +1,7 @@
 //! What the fog plugin registers for the editor (the `editor` feature): its
 //! environment mixer entries.
 
-use fog_editor::level_editor;
+use fog_editor::{labels, level_editor};
 use ui_level_editor::extend::{CreateEntry, EnvironmentListing};
 
 /// Everything the plugin registers for the editor.
@@ -12,7 +12,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         id: "environment_global_fog",
         menu_label: None,
-        environment_label: Some("Global Fog"),
+        environment_label: Some(labels::global_fog),
         quick_add: None,
         offered: None,
         order: 410,
@@ -22,7 +22,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(EnvironmentListing {
         origin: p.origin(),
         class_name: "GlobalFogComponent",
-        label: "Global Fog",
+        label: labels::global_fog,
         order: 10,
         create_entry: Some("environment_global_fog"),
     });
@@ -31,7 +31,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         id: "environment_local_fog_volume",
         menu_label: None,
-        environment_label: Some("Local Fog Volume"),
+        environment_label: Some(labels::local_fog_volume),
         quick_add: None,
         offered: None,
         order: 420,
@@ -41,7 +41,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(EnvironmentListing {
         origin: p.origin(),
         class_name: "LocalFogVolumeComponent",
-        label: "Local Fog Volume",
+        label: labels::local_fog_volume,
         order: 20,
         create_entry: Some("environment_local_fog_volume"),
     });
@@ -50,7 +50,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         id: "environment_ray_fog",
         menu_label: None,
-        environment_label: Some("Ray Fog"),
+        environment_label: Some(labels::ray_fog),
         quick_add: None,
         offered: None,
         order: 430,
@@ -60,7 +60,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(EnvironmentListing {
         origin: p.origin(),
         class_name: "RayFogComponent",
-        label: "Ray Fog",
+        label: labels::ray_fog,
         order: 30,
         create_entry: Some("environment_ray_fog"),
     });
@@ -69,7 +69,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         id: "environment_ray_fog_volume",
         menu_label: None,
-        environment_label: Some("Ray Fog Volume"),
+        environment_label: Some(labels::ray_fog_volume),
         quick_add: None,
         offered: None,
         order: 440,
@@ -79,7 +79,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(EnvironmentListing {
         origin: p.origin(),
         class_name: "RayFogVolumeComponent",
-        label: "Ray Fog Volume",
+        label: labels::ray_fog_volume,
         order: 45,
         create_entry: Some("environment_ray_fog_volume"),
     });
