@@ -2,7 +2,9 @@
 //! contribution, grouped by the engine seam it plugs into.
 
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use fog_component::{GlobalFogComponent, LocalFogVolumeComponent, RayFogComponent, RayFogVolumeComponent};
+use fog_component::{
+    GlobalFogComponent, LocalFogVolumeComponent, RayFogComponent, RayFogVolumeComponent,
+};
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {

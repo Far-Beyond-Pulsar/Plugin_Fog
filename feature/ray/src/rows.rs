@@ -94,7 +94,11 @@ pub struct RayFogVolumeRow {
 impl Default for RayFogVolumeRow {
     fn default() -> Self {
         Self {
-            inv: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+            inv: [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
             enabled: 1,
             shape: shape::BOX,
             mode: mode::UNIFORM,

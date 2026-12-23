@@ -182,4 +182,3 @@ impl RayFogComponent {}
 
 #[world_component]
 impl RayFogVolumeComponent {}
-
