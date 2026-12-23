@@ -186,6 +186,7 @@ fn a_cut_out_blocks_light_only_where_it_is_opaque() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let texels: Vec<u8> = (0..64 * 64)
         .flat_map(|i| [255, 255, 255, if i % 64 < 32 { 255 } else { 0 }])

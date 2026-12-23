@@ -564,6 +564,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
         format: wgpu::TextureFormat::Depth32Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = atlas.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -630,6 +631,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let glass_view = glass.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -659,6 +661,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
             format: helio_light_api::SUN_OCCLUSION_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default());
     let no_frame = device.create_buffer(&wgpu::BufferDescriptor {
@@ -774,6 +777,7 @@ impl ShadowProducer {
             format: wgpu::TextureFormat::Depth32Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = atlas.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -960,6 +964,7 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let target = target.create_view(&Default::default());
     let sample = |world: &pulsar_scenedb::World,
@@ -1171,6 +1176,7 @@ fn smooth_case(local: bool) {
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let target = target.create_view(&Default::default());
     let mut columns = Vec::new();
@@ -1316,6 +1322,7 @@ fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let target = target.create_view(&Default::default());
     let base_proj = helio_core::depth::perspective(1.0, 16.0 / 9.0, 0.1);

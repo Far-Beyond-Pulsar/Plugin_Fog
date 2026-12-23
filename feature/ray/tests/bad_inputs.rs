@@ -104,6 +104,7 @@ impl Gpu {
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     }
 
@@ -267,6 +268,7 @@ fn march(gpu: &Gpu, sun: GpuLight, row: RayFogRow) -> March {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: binding,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default());
     let written = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC;
