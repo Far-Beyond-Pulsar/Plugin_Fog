@@ -694,11 +694,9 @@ fn pixel_ray(ndc: vec2<f32>) -> vec3<f32> {
     return normalize(p_far.xyz - p_far.w * cameras[0].position_near.xyz);
 }
 
-/// World position at the centre of a froxel, given normalized grid coords.
-///
-/// `slice_norm` maps through the frame's media mapping, so this is
-/// the exact inverse of what the composite does to find a slice from a depth.
-fn froxel_world_pos(uv: vec2<f32>, slice_norm: f32) -> vec3<f32> {
+/// The view ray through grid coordinates `uv` (`xyz`), and the cosine of its
+/// angle to the camera's forward (`w`): what every point of the column shares.
+fn froxel_ray(uv: vec2<f32>) -> vec4<f32> {
     // The grid is anchored to the UNJITTERED frustum. With TSR the camera
     // matrices carry a sub-pixel jitter that changes every frame; a grid that
     // moves with it is resampled at the jitter delta each frame, and steep
@@ -709,14 +707,24 @@ fn froxel_world_pos(uv: vec2<f32>, slice_norm: f32) -> vec3<f32> {
 
     let dir = pixel_ray(ndc);
 
-    let view_depth = media_view_depth_from_slice(slice_norm, fog.fog_max_distance);
-
     // Slices are planes of constant *view depth*, not spheres of constant radius,
     // so the radial distance along this ray is view_depth / cos(angle to forward).
     // Skipping this bows the grid toward the camera at the screen edges.
     let fwd = normalize(cameras[0].forward_far.xyz);
-    let cos_a = max(dot(dir, fwd), 1e-4);
-    return cameras[0].position_near.xyz + dir * (view_depth / cos_a);
+    return vec4<f32>(dir, max(dot(dir, fwd), 1e-4));
+}
+
+/// World position on a column's ray (`froxel_ray`) at a view depth.
+fn froxel_ray_at(ray: vec4<f32>, view_depth: f32) -> vec3<f32> {
+    return cameras[0].position_near.xyz + ray.xyz * (view_depth / ray.w);
+}
+
+/// World position at normalized grid coords.
+///
+/// `slice_norm` maps through the frame's media mapping, so this is
+/// the exact inverse of what the composite does to find a slice from a depth.
+fn froxel_world_pos(uv: vec2<f32>, slice_norm: f32) -> vec3<f32> {
+    return froxel_ray_at(froxel_ray(uv), media_view_depth_from_slice(slice_norm, fog.fog_max_distance));
 }
 
 // ── Shadowing ───────────────────────────────────────────────────────────────
@@ -987,8 +995,12 @@ fn temporal_blend(current: vec4<f32>, history: vec4<f32>, blend: f32, rejection:
 /// becomes a staircase as wide as a froxel; averaging gives partial coverage at
 /// the boundary (a ramp) while staying fully deterministic frame to frame.
 /// Sums are of extensive quantities (scattering, emission, weighted phase), so
-/// the result is the true volume average, not an average of ratios.
-fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, centre: vec3<f32>, view_depth: f32) -> FogMedium {
+/// the result is the true volume average, not an average of ratios. `rays`:
+/// the froxel's quarter points across the screen (`froxel_ray`).
+fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, rays: array<vec4<f32>, 4>, view_depth: f32) -> FogMedium {
+    var quarter_rays = rays;
+    let near_depth = media_view_depth_from_slice((f32(gid.z) + 0.25) / f32(dims.z), fog.fog_max_distance);
+    let far_depth = media_view_depth_from_slice((f32(gid.z) + 0.75) / f32(dims.z), fog.fog_max_distance);
     var extinction = 0.0;
     var scattering = vec3<f32>(0.0);
     var emissive = vec3<f32>(0.0);
@@ -997,10 +1009,7 @@ fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, centre: vec3<f32>, view_dept
     var smoke = 0.0;
     var sky_lit = vec3<f32>(0.0);
     for (var k = 0u; k < 8u; k++) {
-        let sub = vec3<f32>(select(0.25, 0.75, (k & 1u) != 0u), select(0.25, 0.75, (k & 2u) != 0u),
-            select(0.25, 0.75, (k & 4u) != 0u));
-        let q = froxel_world_pos((vec2<f32>(gid.xy) + sub.xy) / vec2<f32>(dims.xy),
-            (f32(gid.z) + sub.z) / f32(dims.z));
+        let q = froxel_ray_at(quarter_rays[k & 3u], select(near_depth, far_depth, (k & 4u) != 0u));
         let m = fog_medium_at(q, view_depth);
         extinction += m.extinction;
         scattering += m.albedo * m.extinction;
@@ -1066,27 +1075,35 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy);
     let slice_norm = (f32(gid.z) + 0.5) / f32(dims.z);
 
-    let p = froxel_world_pos(uv, slice_norm);
+    let view_depth = media_view_depth_from_slice(slice_norm, fog.fog_max_distance);
+    let p = froxel_ray_at(froxel_ray(uv), view_depth);
     let ray_dir = normalize(p - cameras[0].position_near.xyz);
 
+    // The quarter points across the screen: the shadow taps' rays and the medium's.
+    var rays: array<vec4<f32>, 4>;
     for (var k = 0u; k < SHAFT_TAPS; k++) {
         let sub = vec2<f32>(select(0.25, 0.75, (k & 1u) != 0u), select(0.25, 0.75, (k & 2u) != 0u));
+        rays[k] = froxel_ray((vec2<f32>(gid.xy) + sub) / vec2<f32>(dims.xy));
         let dz = 0.125 + 0.25 * f32(k);
-        sample_taps[k] = froxel_world_pos((vec2<f32>(gid.xy) + sub) / vec2<f32>(dims.xy),
-            (f32(gid.z) + dz) / f32(dims.z));
+        sample_taps[k] = froxel_ray_at(rays[k],
+            media_view_depth_from_slice((f32(gid.z) + dz) / f32(dims.z), fog.fog_max_distance));
     }
 
-    let view_depth = media_view_depth_from_slice(slice_norm, fog.fog_max_distance);
     // This froxel's ray segment (radial = view depth / cos) and half-width.
     let radial_scale = distance(p, cameras[0].position_near.xyz) / max(view_depth, 1e-6);
     sample_t0 = media_view_depth_from_slice(f32(gid.z) / f32(dims.z), fog.fog_max_distance) * radial_scale;
     sample_t1 = media_view_depth_from_slice(f32(gid.z + 1u) / f32(dims.z), fog.fog_max_distance) * radial_scale;
-    sample_lateral = 0.5 * distance(froxel_world_pos(uv + vec2<f32>(1.0 / f32(dims.x), 0.0), slice_norm), p);
-    sample_center_dir = normalize(froxel_world_pos((vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy), slice_norm)
-        - cameras[0].position_near.xyz);
+    sample_lateral = 0.5 * distance(froxel_ray_at(froxel_ray(uv + vec2<f32>(1.0 / f32(dims.x), 0.0)), view_depth), p);
+    sample_center_dir = ray_dir;
     // After the segment: a medium lit by the sky from some distance reads it.
-    let medium = medium_averaged(gid, dims, p, view_depth);
+    let medium = medium_averaged(gid, dims, rays, view_depth);
     let density = medium.extinction;
+    // Nothing here scatters, absorbs or glows: no light to look for, and no
+    // history stands without a medium (`temporal_result`).
+    if density <= 0.0 && all(medium.emissive <= vec3<f32>(0.0)) {
+        textureStore(scatter_out, coord, vec4<f32>(0.0));
+        return;
+    }
 
     var history = vec4<f32>(0.0, 0.0, 0.0, -1.0);
     if fog_globals.history_valid != 0u && media_list.history_compatible != 0u {

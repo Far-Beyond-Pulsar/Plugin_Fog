@@ -211,6 +211,78 @@ fn gpu_numerics_thin_limit_dense_limit_history_and_cube_faces() {
     near(values[115], 0.1 * (-1f32).exp(), 1e-6);
 }
 
+/// A froxel's points lie where the grid has them: a point on a column's ray at
+/// a view depth projects back to the column's place in the unjittered screen
+/// and to that depth, at the centre and at the corners, with a jittered camera.
+#[test]
+fn a_point_on_a_columns_ray_projects_to_the_column_at_its_depth() {
+    let (device, queue) = gpu();
+    let source = format!(
+        "{}\n{}",
+        helio_pass_volumetric_fog::shader_source(),
+        r#"
+@group(0) @binding(20) var<storage, read_write> result: array<vec4<f32>, 32>;
+@compute @workgroup_size(1) fn probe_columns() {
+    for (var i = 0u; i < 32u; i++) {
+        let uv = vec2<f32>(f32(i & 3u), f32((i >> 2u) & 3u)) / 3.0;
+        result[i] = vec4<f32>(froxel_ray_at(froxel_ray(uv), select(3.0, 200.0, i >= 16u)), 1.0);
+    }
+}
+"#
+    );
+    let shader = helio_core::shader::module(&device, "fog columns", &source);
+    let pipeline = pipeline(&device, &shader, "probe_columns");
+    let output = buffer(
+        &device,
+        &[0; 512],
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    );
+    let position = glam::Vec3::new(12.0, 3.0, -7.0);
+    let view = glam::Mat4::look_at_rh(
+        position,
+        position + glam::Vec3::new(0.4, -0.2, -1.0),
+        glam::Vec3::Y,
+    );
+    let proj = helio_core::depth::perspective(1.0, 16.0 / 9.0, 0.1);
+    let jitter = glam::Vec2::new(0.01, -0.02);
+    let jittered = glam::Mat4::from_translation(jitter.extend(0.0)) * proj;
+    let camera = GpuCameraUniforms::new(
+        view,
+        jittered,
+        position,
+        0.1,
+        1000.0,
+        0,
+        jitter.to_array(),
+        jittered * view,
+    );
+    let cameras = buffer(
+        &device,
+        bytemuck::cast_slice(&[camera, camera]),
+        wgpu::BufferUsages::STORAGE,
+    );
+    let bg = group(&device, &pipeline, &[(0, &cameras), (20, &output)]);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    run(
+        &mut CommandRecorder::from_encoder(&mut encoder),
+        &pipeline,
+        &bg,
+    );
+    queue.submit([encoder.finish()]);
+    let points = floats(&read(&device, &queue, &output));
+    for (i, point) in points.as_chunks::<4>().0.iter().enumerate() {
+        let clip = proj * view * glam::Vec4::from_array(*point);
+        let depth = if i >= 16 { 200.0 } else { 3.0 };
+        near(clip.w, depth, depth * 1e-4);
+        near(clip.x / clip.w * 0.5 + 0.5, (i & 3) as f32 / 3.0, 1e-4);
+        near(
+            0.5 - clip.y / clip.w * 0.5,
+            ((i >> 2) & 3) as f32 / 3.0,
+            1e-4,
+        );
+    }
+}
+
 struct Scene {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
