@@ -2,6 +2,7 @@
 //!use sun_occlusion
 //!use sun_transmittance
 //!use frame_sky
+//!use sky_table
 //!use light_list
 //
 // Volumetric fog — froxel grid (Hillaire, "Physically Based and Unified Volumetric
@@ -98,6 +99,8 @@ struct FogGlobals {
 // The frame's sky, for the air the sun's light crosses on its way to the
 // medium (`sun_air`); zeroed when the frame has no atmosphere.
 @group(0) @binding(27) var<uniform>      sky_frame: SkyFrame;
+/// The sky's irradiance anywhere in the air (`sky_table_eval`).
+@group(0) @binding(28) var<uniform>      sky_table: array<vec4<f32>, SKY_TABLE_VEC4S>;
 /// Previous frame's scattering grid, for temporal reprojection.
 @group(0) @binding(7) var                scatter_history: texture_3d<f32>;
 @group(0) @binding(8) var                linear_samp:     sampler;
@@ -106,7 +109,9 @@ struct FogGlobals {
 
 struct WorldMedium {
     enabled: u32, mode: u32, extinction: f32, height_falloff: f32,
-    height: f32, anisotropy: f32, _pad: vec2<f32>,
+    height: f32, anisotropy: f32,
+    // Metres from the camera beyond which the sky alone lights it; 0: never.
+    sky_lit_from: f32, _pad: f32,
     albedo: vec3<f32>, _pad_albedo: f32,
     emission: vec3<f32>, _pad_emission: f32,
     // Heights above a planet: centre (world m), radius (m); radius 0: along Y.
@@ -293,7 +298,7 @@ fn light_hash_of(i: u32, light: GpuLight) -> u32 {
 fn medium_hash_of(seed: u32, m: WorldMedium) -> u32 {
     var h = hash_word(hash_word(seed, m.enabled), m.mode);
     h = hash_vector(h, vec4<f32>(m.extinction, m.height_falloff, m.height, m.anisotropy));
-    h = hash_vector(h, vec4<f32>(m.albedo, 0.0));
+    h = hash_vector(h, vec4<f32>(m.albedo, m.sky_lit_from));
     h = hash_vector(h, m.planet);
     return hash_vector(h, vec4<f32>(m.emission, 0.0));
 }
@@ -538,6 +543,9 @@ struct FogMedium {
     scattering_weight: f32,
     /// Extinction-weighted share (0..1) of this sample that is animated smoke.
     smoke: f32,
+    /// The part of the scattering coefficient (albedo * extinction) the sky
+    /// alone lights (`WorldMedium::sky_lit_from`).
+    sky_lit: vec3<f32>,
 }
 
 /// World-space velocity of the smoke pattern: density_at samples noise at
@@ -563,6 +571,14 @@ fn local_shape(p: vec3<f32>, v: LocalMedium) -> f32 {
     return smoothstep(0.0, v.edge_fade, min(edge.x, min(edge.y, edge.z)));
 }
 
+/// The share of the froxel's ray segment farther than `metres` from the
+/// camera (0 for `metres` 0): the change from one light to the other is as
+/// wide as the froxel it falls in, with no step between cells.
+fn share_beyond(metres: f32) -> f32 {
+    if metres <= 0.0 || sample_t1 <= sample_t0 { return 0.0; }
+    return clamp((sample_t1 - metres) / (sample_t1 - sample_t0), 0.0, 1.0);
+}
+
 fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) -> FogMedium {
     var result = accum;
     var config = world_config(m);
@@ -573,6 +589,7 @@ fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) 
     result.extinction += d;
     if m.mode == 2u { result.smoke += d; }
     result.albedo += scattering;
+    result.sky_lit += scattering * share_beyond(m.sky_lit_from);
     result.emissive += max(m.emission, vec3<f32>(0)) * profile;
     // Scattering-weighted phase, not absorption-weighted phase.
     let weight = dot(scattering, vec3<f32>(1.0 / 3.0));
@@ -978,6 +995,7 @@ fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, centre: vec3<f32>, view_dept
     var phase_weight = 0.0;
     var anisotropy = 0.0;
     var smoke = 0.0;
+    var sky_lit = vec3<f32>(0.0);
     for (var k = 0u; k < 8u; k++) {
         let sub = vec3<f32>(select(0.25, 0.75, (k & 1u) != 0u), select(0.25, 0.75, (k & 2u) != 0u),
             select(0.25, 0.75, (k & 4u) != 0u));
@@ -990,6 +1008,7 @@ fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, centre: vec3<f32>, view_dept
         anisotropy += m.anisotropy * m.scattering_weight;
         phase_weight += m.scattering_weight;
         smoke += m.smoke * m.extinction;
+        sky_lit += m.sky_lit;
     }
     var result: FogMedium;
     result.extinction = extinction * 0.125;
@@ -998,9 +1017,30 @@ fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, centre: vec3<f32>, view_dept
         result.smoke = clamp(smoke / extinction, 0.0, 1.0);
     }
     result.emissive = emissive * 0.125;
+    result.sky_lit = sky_lit * 0.125;
     result.scattering_weight = phase_weight * 0.125;
     if phase_weight > 0.0 { result.anisotropy = anisotropy / phase_weight; }
     return result;
+}
+
+/// The sky's light a medium of phase `g` scatters toward the camera at `p`
+/// along `ray_dir`, per unit of scattering: the sky table's L2 sky under the
+/// Henyey-Greenstein lobe, whose band l is g^l. The table holds irradiance / pi
+/// (bands times 1, 2/3 and 1/4): its mean over three axes is band 0, half its
+/// difference along the ray band 1, what is left of its mean there band 2. The
+/// sky is the open one: neither what stands round `p` nor the medium itself
+/// darkens it.
+fn sky_inscatter(p: vec3<f32>, ray_dir: vec3<f32>, g: f32) -> vec3<f32> {
+    let from_camera = (p - cameras[0].position_near.xyz) * 0.001;
+    let side = normalize(cross(ray_dir, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(ray_dir.y) > 0.9)));
+    let above = cross(side, ray_dir);
+    let ahead = sky_table_eval(from_camera, ray_dir);
+    let behind = sky_table_eval(from_camera, -ray_dir);
+    let along = 0.5 * (ahead + behind);
+    let mean = (2.0 * along
+        + sky_table_eval(from_camera, side) + sky_table_eval(from_camera, -side)
+        + sky_table_eval(from_camera, above) + sky_table_eval(from_camera, -above)) / 6.0;
+    return max(mean + 0.75 * g * (ahead - behind) + 4.0 * g * g * (along - mean), vec3<f32>(0.0));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -1037,7 +1077,6 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let view_depth = media_view_depth_from_slice(slice_norm, fog.fog_max_distance);
-    let medium = medium_averaged(gid, dims, p, view_depth);
     // This froxel's ray segment (radial = view depth / cos) and half-width.
     let radial_scale = distance(p, cameras[0].position_near.xyz) / max(view_depth, 1e-6);
     sample_t0 = media_view_depth_from_slice(f32(gid.z) / f32(dims.z), fog.fog_max_distance) * radial_scale;
@@ -1045,6 +1084,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     sample_lateral = 0.5 * distance(froxel_world_pos(uv + vec2<f32>(1.0 / f32(dims.x), 0.0), slice_norm), p);
     sample_center_dir = normalize(froxel_world_pos((vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy), slice_norm)
         - cameras[0].position_near.xyz);
+    // After the segment: a medium lit by the sky from some distance reads it.
+    let medium = medium_averaged(gid, dims, p, view_depth);
     let density = medium.extinction;
 
     var history = vec4<f32>(0.0, 0.0, 0.0, -1.0);
@@ -1073,7 +1114,12 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     // each pixel's surface depth; coarse depth rejection leaks at silhouettes.
 
     var scattering = vec3<f32>(0.0);
-    if density > 0.0 {
+    // What the sky alone lights; without an atmosphere there is none to do so.
+    let sky_lit = select(vec3<f32>(0.0), medium.sky_lit, sky_frame.planet.w >= 0.5);
+    let scatters = medium.albedo * density;
+    // Rounding leaves a trace of `scatters` where the sky lights all of it.
+    let by_lights = max(scatters - sky_lit, vec3<f32>(0.0));
+    if any(by_lights > scatters * 1e-4) {
         var radiance = vec3<f32>(0.0);
         let cluster = cluster_index(gid / vec3<u32>(8, 8, 4));
         let count = clusters[cluster].count;
@@ -1086,7 +1132,10 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         // With no actual illumination, scattering is zero. Sky/indirect
         // illumination needs an explicit radiance source, never a constant.
-        scattering = radiance * medium.albedo * density;
+        scattering = radiance * by_lights;
+    }
+    if any(sky_lit > vec3<f32>(0.0)) {
+        scattering += sky_inscatter(p, ray_dir, clamp(medium.anisotropy, -0.95, 0.95)) * sky_lit;
     }
     scattering += medium.emissive;
 

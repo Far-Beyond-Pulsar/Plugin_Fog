@@ -50,6 +50,7 @@ impl GlobalFogSourceRow {
     pub fn of(fog: &GlobalFogComponent) -> Self {
         let mut medium = fog.medium.to_medium();
         medium.enabled = u32::from(fog.enabled);
+        medium.sky_lit_from = fog.sky_lit_from.max(0.0);
         read(bytemuck::bytes_of(&medium))
     }
 }
@@ -168,6 +169,23 @@ mod tests {
             std::mem::size_of::<LocalFogSourceRow>() as u64,
             helio_pass_volumetric_fog::scene_rows::LOCAL_FOG_SOURCE_ROW_BYTES
         );
+    }
+
+    /// Off in a new fog and in a level saved before the setting, whose row is
+    /// then what it was; an authored distance reaches the pass's row.
+    #[test]
+    fn the_distance_the_sky_lights_from_reaches_the_row() {
+        let row = |fog: &GlobalFogComponent| -> helio_pass_volumetric_fog::GlobalFogRow {
+            read(bytemuck::bytes_of(&GlobalFogSourceRow::of(fog)))
+        };
+        let saved: GlobalFogComponent =
+            serde_json::from_str(r#"{"enabled":true,"extinction":0.01}"#).unwrap();
+        assert_eq!(row(&saved).sky_lit_from, 0.0);
+        let fog = GlobalFogComponent {
+            sky_lit_from: 55.0,
+            ..saved
+        };
+        assert_eq!(row(&fog).sky_lit_from, 55.0);
     }
 
     #[test]

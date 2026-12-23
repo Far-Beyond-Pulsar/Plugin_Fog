@@ -33,7 +33,10 @@ pub struct GlobalFogRow {
     pub height_falloff: f32,
     pub height: f32,
     pub anisotropy: f32,
-    pub _pad: [f32; 2],
+    /// Metres from the camera beyond which the sky alone lights the medium, no
+    /// sun, lamp or shadow; 0: its lights at any distance.
+    pub sky_lit_from: f32,
+    pub _pad: f32,
     pub albedo: [f32; 3],
     pub _pad_albedo: f32,
     pub emission: [f32; 3],
@@ -73,7 +76,8 @@ impl Default for GlobalFogRow {
             height_falloff: 0.0,
             height: 0.0,
             anisotropy: 0.0,
-            _pad: [0.0; 2],
+            sky_lit_from: 0.0,
+            _pad: 0.0,
             albedo: [1.0; 3],
             _pad_albedo: 0.0,
             emission: [0.0; 3],
