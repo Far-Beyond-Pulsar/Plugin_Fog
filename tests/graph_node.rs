@@ -18,20 +18,12 @@ const PLUGIN: &str = "pulsar.fog";
 
 /// Every pass node of the plugin: kind, owning feature, a fragment of the
 /// type name of the pass it builds, and whether the pass declares resources.
-const NODES: &[(&str, &str, &str, bool)] = &[
-    (
-        "helio.pass.volumetric_fog",
-        "helio.fog",
-        "VolumetricFogPass",
-        true,
-    ),
-    (
-        "helio.pass.fog_composite",
-        "helio.fog",
-        "FogCompositePass",
-        true,
-    ),
-];
+const NODES: &[(&str, &str, &str, bool)] = &[(
+    "helio.pass.volumetric_fog",
+    "helio.fog",
+    "VolumetricFogPass",
+    true,
+)];
 
 /// A pipeline the plugin's nodes are placed in.
 struct Case {
@@ -47,8 +39,8 @@ struct Case {
 const CASES: &[Case] = &[Case {
     name: "deferred",
     preset: |_| Preset::Deferred,
-    kinds: &["helio.pass.volumetric_fog", "helio.pass.fog_composite"],
-    passes: &["VolumetricFogPass", "FogCompositePass"],
+    kinds: &["helio.pass.volumetric_fog"],
+    passes: &["VolumetricFogPass"],
 }];
 
 /// The plugin gate is process-wide state and a wgpu device is one at a time

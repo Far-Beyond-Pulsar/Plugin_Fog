@@ -1,6 +1,6 @@
 # Plugin_Fog
 
-Global and local fog media: their components, rows and the renderer feature that integrates and composites them (volumetric fog).
+Global and local fog media: their components, rows and the renderer feature that integrates them (volumetric fog).
 
 `pulsar.fog` ("Fog") is a plugin of
 [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), the engine and editor that renders with
@@ -23,7 +23,7 @@ draw phases and api crates.
 | `fog_component` | `component/` | Fog (pulsar.fog): the global fog and local fog volume components, their rows, their row join and the plugin's Helio feature set (volumetric fog and its composite) |
 | `fog_editor` | `editor/` | Fog (pulsar.fog): the editor crate -- the environment mixer's global fog and local fog volume entries |
 | `fog-examples` | `examples/` | The fog plugin's standalone hosts on Helio: the volumetric fog demo |
-| `helio-pass-volumetric-fog` | `feature/` | Helio pass: volumetric fog integration and its composite over the scene colour |
+| `helio-pass-volumetric-fog` | `feature/` | Helio pass: volumetric fog integration; Helio's media composite puts it over the scene |
 
 - **Root crate** `fog_plugin`: the only crate that registers anything (the
   component classes, their scene rows, the Helio feature; with `editor`, the
@@ -43,7 +43,7 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | Node kind | Title | Default placement |
 |---|---|---|
 | `helio.pass.volumetric_fog` | Fog: Volumetric | Media slot, order 0 |
-| `helio.pass.fog_composite` | Fog: Composite | Media slot, order 10 |
+| `helio.pass.ray_fog` | Fog: Ray Fog | Media slot, order 20 (only while ray fog is on) |
 
 ## Building and testing
 
