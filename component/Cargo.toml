@@ -10,9 +10,19 @@ description = "Fog (pulsar.fog): the global fog and local fog volume components,
 name = "fog_component"
 
 [features]
-# `#[derive(SceneStore)]` checks the deriving crate's own `gpu` feature.
 default = ["gpu"]
-gpu = []
+# The rendering half: the rows, the passes and their settings. A dedicated
+# server builds the components without it.
+gpu = [
+    "dep:wgpu",
+    "dep:helio-feature-api",
+    "dep:helio-scene-join",
+    "helio-pass-volumetric-fog/gpu",
+    "helio-pass-ray-fog/gpu",
+    "helio_component/gpu",
+    "pulsar_scenedb/gpu",
+    "pulsar_scene_model/gpu",
+]
 
 [dependencies]
 engine_class_derive = { workspace = true }
@@ -27,11 +37,11 @@ tracing = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
-wgpu = { workspace = true }
-helio-feature-api = { workspace = true }
-helio-scene-join = { workspace = true }
-helio-pass-volumetric-fog = { workspace = true }
-helio-pass-ray-fog = { workspace = true }
+wgpu = { workspace = true, optional = true }
+helio-feature-api = { workspace = true, optional = true }
+helio-scene-join = { workspace = true, optional = true }
+helio-pass-volumetric-fog = { path = "../feature", default-features = false }
+helio-pass-ray-fog = { path = "../feature/ray", default-features = false }
 
 [lints]
 workspace = true
