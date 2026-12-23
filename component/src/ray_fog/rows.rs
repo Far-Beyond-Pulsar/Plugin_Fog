@@ -51,12 +51,19 @@ impl RayFogSourceRow {
             anisotropy: fog.anisotropy.clamp(-0.99, 0.99),
             intensity: fog.intensity.max(0.0),
             max_distance: fog.max_distance.max(1.0),
-            tint: [fog.tint[0], fog.tint[1], fog.tint[2], fog.max_brightness.max(0.0)],
+            tint: [
+                fog.tint[0],
+                fog.tint[1],
+                fog.tint[2],
+                fog.max_brightness.max(0.0),
+            ],
             height_falloff: fog.height_falloff.max(0.0),
             height: fog.height,
             _pad: [0.0; 2],
         };
-        Self { row: bytemuck::cast(row) }
+        Self {
+            row: bytemuck::cast(row),
+        }
     }
 }
 
@@ -69,7 +76,11 @@ impl RayFogVolumeSourceRow {
                 RayFogShape::Box => shape::BOX,
                 RayFogShape::Ellipsoid => shape::ELLIPSOID,
             },
-            mode: if volume.wispy { mode::WISPY } else { mode::UNIFORM },
+            mode: if volume.wispy {
+                mode::WISPY
+            } else {
+                mode::UNIFORM
+            },
             lights: match volume.lights {
                 RayFogLights::All => lights::ALL,
                 RayFogLights::SunOnly => lights::SUN_ONLY,
@@ -79,9 +90,24 @@ impl RayFogVolumeSourceRow {
             anisotropy: volume.anisotropy.clamp(-0.99, 0.99),
             intensity: volume.intensity.max(0.0),
             max_distance: volume.max_distance.max(1.0),
-            tint: [volume.tint[0], volume.tint[1], volume.tint[2], volume.edge_falloff.clamp(0.0, 1.0)],
-            wisp: [volume.wisp_scale, volume.wisp_speed, volume.wisp_contrast, volume.wisp_warp],
-            drift: [volume.drift[0], volume.drift[1], volume.drift[2], volume.wind_follow],
+            tint: [
+                volume.tint[0],
+                volume.tint[1],
+                volume.tint[2],
+                volume.edge_falloff.clamp(0.0, 1.0),
+            ],
+            wisp: [
+                volume.wisp_scale,
+                volume.wisp_speed,
+                volume.wisp_contrast,
+                volume.wisp_warp,
+            ],
+            drift: [
+                volume.drift[0],
+                volume.drift[1],
+                volume.drift[2],
+                volume.wind_follow,
+            ],
             // The half extents are the join's; the detail share is authored.
             extent: [0.0, 0.0, 0.0, volume.wisp_detail.clamp(0.0, 1.0)],
             quality: [volume.quality_bias.clamp(0.5, 2.0), 0.0, 0.0, 0.0],
@@ -141,7 +167,12 @@ macro_rules! derived_row {
     };
 }
 
-derived_row!(RayFogComponent, RayFogSourceRow, ray_fog_dispatch, ray_fog_clear);
+derived_row!(
+    RayFogComponent,
+    RayFogSourceRow,
+    ray_fog_dispatch,
+    ray_fog_clear
+);
 
 derived_row!(
     RayFogVolumeComponent,
@@ -209,7 +240,10 @@ mod tests {
         let row: RayFogVolumeRow = bytemuck::cast(source.row_words());
         assert_eq!(source.size, [4.0, 6.0, 8.0, 0.0]);
         assert_eq!(row.inv, [[0.0; 4]; 3]);
-        assert_eq!((row.shape, row.mode, row.lights), (shape::ELLIPSOID, mode::WISPY, lights::LOCAL_ONLY));
+        assert_eq!(
+            (row.shape, row.mode, row.lights),
+            (shape::ELLIPSOID, mode::WISPY, lights::LOCAL_ONLY)
+        );
         assert_eq!(row.quality[0], 1.0);
         // The join's enabled word is where the source gate reads it.
         let words: [u32; 40] = bytemuck::cast(source.row_words());
@@ -219,8 +253,12 @@ mod tests {
     #[test]
     fn a_volumes_quality_bias_reaches_its_row_within_bounds() {
         for (asked, stored) in [(0.0, 0.5), (0.5, 0.5), (1.5, 1.5), (9.0, 2.0)] {
-            let volume = RayFogVolumeComponent { quality_bias: asked, ..Default::default() };
-            let row: RayFogVolumeRow = bytemuck::cast(RayFogVolumeSourceRow::of(&volume).row_words());
+            let volume = RayFogVolumeComponent {
+                quality_bias: asked,
+                ..Default::default()
+            };
+            let row: RayFogVolumeRow =
+                bytemuck::cast(RayFogVolumeSourceRow::of(&volume).row_words());
             assert_eq!(row.quality[0], stored, "{asked}");
         }
         // A level saved before the field existed keeps today's steps.
@@ -247,7 +285,10 @@ mod tests {
             r#"{"enabled":true,"shape":"Ellipsoid","size":[9,8,9],"lights":"LocalOnly","wispy":true,"wisp_scale":1.2}"#,
         )
         .unwrap();
-        assert_eq!((volume.shape, volume.lights, volume.wispy), (RayFogShape::Ellipsoid, RayFogLights::LocalOnly, true));
+        assert_eq!(
+            (volume.shape, volume.lights, volume.wispy),
+            (RayFogShape::Ellipsoid, RayFogLights::LocalOnly, true)
+        );
         // Absent fields keep their defaults.
         assert_eq!(volume.density, RayFogVolumeComponent::default().density);
     }

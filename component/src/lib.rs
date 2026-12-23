@@ -28,4 +28,3 @@ pub use ground::{haze_for_air, haze_on_ground};
 
 pub use component::*;
 pub use ray_fog::{RayFogComponent, RayFogLights, RayFogShape, RayFogVolumeComponent};
-
