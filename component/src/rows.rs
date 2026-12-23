@@ -145,6 +145,14 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
         .with(helio_pass_ray_fog::RayFogFeature)
 }
 
+// The join reads rows of these sizes.
+const _: () = assert!(
+    size_of::<GlobalFogSourceRow>() as u64 == helio_pass_volumetric_fog::scene_rows::GLOBAL_FOG_SOURCE_ROW_BYTES
+);
+const _: () = assert!(
+    size_of::<LocalFogSourceRow>() as u64 == helio_pass_volumetric_fog::scene_rows::LOCAL_FOG_SOURCE_ROW_BYTES
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
