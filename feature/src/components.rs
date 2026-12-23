@@ -51,6 +51,7 @@ unsafe impl pulsar_scenedb::Pod for GlobalFogRow {}
 
 /// The buffer the renderer reads [`GlobalFogRow`]s from. Engines produce it
 /// (a SceneDB component stored under this key, or a scene derivation).
+#[cfg(feature = "gpu")]
 pub const GLOBAL_FOG_MEDIA: helio_core::BufferContract<GlobalFogRow> =
     helio_core::BufferContract::new("global_fog_media");
 
@@ -105,6 +106,7 @@ unsafe impl pulsar_scenedb::Pod for LocalFogVolumeRow {}
 
 /// The buffer the renderer reads [`LocalFogVolumeRow`]s from. Engines produce it
 /// (a SceneDB component stored under this key, or a scene derivation).
+#[cfg(feature = "gpu")]
 pub const LOCAL_FOG_MEDIA: helio_core::BufferContract<LocalFogVolumeRow> =
     helio_core::BufferContract::new("local_fog_media");
 
@@ -165,6 +167,7 @@ unsafe impl pulsar_scenedb::Pod for VolumetricFogSettingsRow {}
 
 /// The buffer the renderer reads [`VolumetricFogSettingsRow`]s from. Engines produce it
 /// (a SceneDB component stored under this key, or a scene derivation).
+#[cfg(feature = "gpu")]
 pub const VOLUMETRIC_FOG_SETTINGS: helio_core::BufferContract<VolumetricFogSettingsRow> =
     helio_core::BufferContract::new("volumetric_fog_settings");
 
