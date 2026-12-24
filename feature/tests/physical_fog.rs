@@ -1441,3 +1441,169 @@ fn bounded_volume_beyond_configured_range_is_not_clipped() {
         "distant volume was clipped by the fog far plane"
     );
 }
+
+/// Publishes the light the air holds, the same everywhere.
+struct EvenAirLight(wgpu::TextureView);
+
+const AIR_LIGHT: [f32; 3] = [0.25, 0.5, 1.0];
+
+impl EvenAirLight {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        use wgpu::util::DeviceExt;
+        let halves = AIR_LIGHT.map(|c| ((c.log2() as i32 + 15) as u16) << 10);
+        let texel = [halves[0], halves[1], halves[2], 0x3c00];
+        let texture = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("even air light"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: helio_frame_api::air_light::FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&texel),
+        );
+        Self(texture.create_view(&Default::default()))
+    }
+}
+
+impl helio_core::RenderPass for EvenAirLight {
+    fn name(&self) -> &'static str {
+        "Even air light"
+    }
+    fn writes(&self) -> &'static [&'static str] {
+        &[helio_frame_api::air_light::VOLUME]
+    }
+    fn publish<'a>(&self, registry: &mut helio_core::ResourceRegistry<'a>) {
+        registry.write_texture_binding(helio_frame_api::air_light::VOLUME, &self.0, "test");
+    }
+    fn execute(&mut self, _: &mut helio_core::PassContext) -> helio_core::Result<()> {
+        Ok(())
+    }
+}
+
+/// The integrated fog (`rgb` in-scattered, `a` transmittance) of an even
+/// medium at the far end of a column, with no light but an even one from all
+/// sides ([`AIR_LIGHT`]).
+fn fog_under_an_even_light(extinction: f32, albedo: f32, anisotropy: f32) -> [f32; 4] {
+    let (device, queue) = gpu();
+    let mut scene = scene(device.clone(), queue.clone());
+    let (mut world, mirror) = world(&scene);
+    let entity = world.spawn();
+    world.insert(
+        entity,
+        GlobalFogComponent {
+            extinction,
+            albedo: [albedo; 3],
+            anisotropy,
+            ..Default::default()
+        },
+    );
+    let settings = world.spawn();
+    world.insert(
+        settings,
+        VolumetricFogSettingsComponent {
+            max_distance: 100.,
+            ..Default::default()
+        },
+    );
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+@group(0) @binding(0) var fog: texture_3d<f32>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>, 1>;
+@compute @workgroup_size(1) fn main() {
+    result[0] = textureLoad(fog, vec3<i32>(textureDimensions(fog) / vec3<u32>(2u, 2u, 1u)) - vec3<i32>(0, 0, 1), 0);
+}
+"#
+            .into(),
+        ),
+    });
+    let output = buffer(
+        &device,
+        &[0; 16],
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    );
+    let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
+    graph.add_pass(Box::new(EvenAirLight::new(&device, &queue)));
+    graph.add_pass(Box::new(
+        VolumetricFogPass::new(&device).with_air_light(Some(helio_frame_api::air_light::VOLUME)),
+    ));
+    graph.add_pass(Box::new(ReadFog {
+        pipeline: pipeline(&device, &shader, "main"),
+        output: output.clone(),
+    }));
+    graph.lock(320, 180);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 320,
+            height: 180,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let target = target.create_view(&Default::default());
+    for _ in 0..3 {
+        world.flush_gpu_mirror(&queue);
+        let handles = mirror
+            .store()
+            .buffer_registry()
+            .keys()
+            .into_iter()
+            .filter_map(|key| {
+                mirror
+                    .store()
+                    .resolve_buffer_handle(key)
+                    .map(|handle| (key, handle))
+            });
+        scene.projection = SceneBufferProjection::from_handles(handles);
+        scene.frame += 1;
+        graph.execute(&mut scene, &target, &target).unwrap();
+    }
+    floats(&read(&device, &queue, &output)).try_into().unwrap()
+}
+
+/// The white furnace: a medium that absorbs nothing, under the same light from
+/// all sides, looks like that light wherever it hides what is behind it,
+/// whatever its phase function; one of albedo 1/2 like half of it, a thin one
+/// as far as it is opaque.
+#[test]
+fn fog_under_an_even_light_looks_like_that_light() {
+    for (extinction, albedo, anisotropy) in [
+        (0.2, 1.0, 0.0),
+        (0.2, 1.0, 0.8),
+        (0.2, 0.5, 0.0),
+        (0.005, 1.0, 0.0),
+    ] {
+        let [r, g, b, transmittance] = fog_under_an_even_light(extinction, albedo, anisotropy);
+        for (seen, light) in [r, g, b].into_iter().zip(AIR_LIGHT) {
+            let want = light * albedo * (1.0 - transmittance);
+            // The grid's halves and its slices' closed-form steps: 1%.
+            assert!(
+                (seen - want).abs() < 0.01 * light,
+                "extinction {extinction}, albedo {albedo}, g {anisotropy}: {seen}, want {want} \
+                 (transmittance {transmittance})"
+            );
+        }
+        let depth = 100.0 * extinction;
+        assert!(
+            transmittance <= (-depth * 0.9f32).exp() + 1e-3,
+            "{transmittance} over 100 m of {extinction}"
+        );
+    }
+}

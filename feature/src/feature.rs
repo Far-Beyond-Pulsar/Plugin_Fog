@@ -4,7 +4,7 @@
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::lighting::sun_transmittance;
-use helio_frame_api::{media, FrameNode, Slot};
+use helio_frame_api::{air_light, media, FrameNode, Slot};
 
 use crate::{
     FogSettings, VolumetricFogPass, FOG_ACCUM, FOG_PARAMETERS, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA,
@@ -35,6 +35,7 @@ impl Feature for FogFeature {
                 "Passes: Post",
                 "Accumulates volumetric fog lit by the shadowed lights.",
                 |build| {
+                    let air_light = air_light::request(build, ROWS)?;
                     let settings = build
                         .env
                         .setting::<FogSettings>()
@@ -47,7 +48,8 @@ impl Feature for FogFeature {
                     };
                     let mut pass = pass
                         .with_settings(build.env.device, &settings)
-                        .with_sun_transmittance(sun_transmittance::current(build.env));
+                        .with_sun_transmittance(sun_transmittance::current(build.env))
+                        .with_air_light(air_light);
                     if !helio_light_api::shadows_traced(build.env) {
                         // Untraced, the froxels read the maps out to the fog's distance, against
                         // the sky too. A view row may ask for another distance, which only the
