@@ -1467,6 +1467,7 @@ impl EvenAirLight {
                 format: helio_frame_api::air_light::FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             bytemuck::cast_slice(&texel),
@@ -1556,6 +1557,7 @@ fn fog_under_an_even_light(extinction: f32, albedo: f32, anisotropy: f32) -> [f3
         format: wgpu::TextureFormat::Rgba16Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let target = target.create_view(&Default::default());
     for _ in 0..3 {
