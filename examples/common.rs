@@ -500,6 +500,7 @@ pub fn capture_png(
         format: wgpu::TextureFormat::Rgba8UnormSrgb,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     renderer.set_frame_delta_override(Some(1.0 / 60.0));
     let view = target.create_view(&Default::default());
