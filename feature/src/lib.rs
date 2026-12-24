@@ -51,6 +51,8 @@ mod settings;
 #[cfg(feature = "gpu")]
 pub use settings::{FogSettings, FOG};
 #[cfg(feature = "gpu")]
+pub mod rays;
+#[cfg(feature = "gpu")]
 pub mod scene_rows;
 #[cfg(feature = "gpu")]
 pub use feature::FogFeature;
@@ -172,12 +174,13 @@ fn shared_source() -> String {
     // (`//!use frame_air_light`) ahead of it; the prelude is the module's to
     // resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         helio_frame_api::media::SNIPPET.source,
         helio_frame_api::air_light::SNIPPET.source,
         helio_light_api::SUN_OCCLUSION_SNIPPET.source,
         helio_frame_api::lighting::sun_transmittance::SNIPPET.source,
         helio_light_api::LIGHT_LIST_SNIPPET.source,
+        include_str!("../shaders/fog_medium.wgsl"),
         include_str!("../shaders/volumetric_fog.wgsl"),
     )
 }
@@ -218,6 +221,29 @@ struct FogGlobals {
     /// The world origin modulo [`SMOKE_PERIOD`], which anchors smoke noise to
     /// the world.
     noise_phase: [f32; 4],
+}
+
+#[cfg(feature = "gpu")]
+impl FogGlobals {
+    /// What the medium itself reads (`fog_medium.wgsl`): where the frame is
+    /// and how far its smoke has moved. The rest is the froxel grid's.
+    fn of_medium(world_origin: glam::DVec3, time: f32) -> Self {
+        let origin_hi = world_origin.as_vec3();
+        Self {
+            time,
+            origin_hi: origin_hi.extend(0.0).to_array(),
+            origin_lo: (world_origin - origin_hi.as_dvec3())
+                .as_vec3()
+                .extend(0.0)
+                .to_array(),
+            noise_phase: world_origin
+                .map(|x| x.rem_euclid(SMOKE_PERIOD))
+                .as_vec3()
+                .extend(0.0)
+                .to_array(),
+            ..Zeroable::zeroed()
+        }
+    }
 }
 
 /// Smoke noise repeats every this many metres of world position, so the frame
@@ -335,6 +361,8 @@ pub struct VolumetricFogPass {
     integrate_initialized: bool,
     temporal_blend: f32,
     time: f32,
+    /// Told `time` each frame, for the fog's ray tracer.
+    clock: rays::FogClock,
     grid: [u32; 3],
     previous_camera: Option<helio_core::GpuCameraUniforms>,
 }
@@ -404,6 +432,12 @@ impl VolumetricFogPass {
     /// (none: the sun reaches every froxel).
     pub fn with_sun_transmittance(mut self, sun: Option<SunTransmittance>) -> Self {
         self.sun_transmittance = sun;
+        self
+    }
+
+    /// Tells `clock` how far the smoke has moved each frame.
+    pub fn with_clock(mut self, clock: rays::FogClock) -> Self {
+        self.clock = clock;
         self
     }
 
@@ -936,6 +970,7 @@ impl VolumetricFogPass {
             integrate_initialized: false,
             temporal_blend: TEMPORAL_BLEND,
             time: 0.0,
+            clock: rays::FogClock::default(),
             grid,
             previous_camera: None,
         }
@@ -1099,6 +1134,7 @@ impl RenderPass for VolumetricFogPass {
         }
         self.frame = ctx.frame_num as u32;
         self.time += ctx.delta_time.max(0.0);
+        self.clock.set(self.time);
         let grid = froxel_dimensions(ctx.width, ctx.height, 1);
         if grid != self.grid {
             self.grid = grid;
@@ -1167,13 +1203,11 @@ impl RenderPass for VolumetricFogPass {
         );
         self.previous_camera = Some(*ctx.camera_data);
 
-        let origin_hi = ctx.world_origin.as_vec3();
         let globals = FogGlobals {
             _reserved: 0,
             frame: self.frame,
             history_valid: self.history_valid as u32,
             temporal_blend: self.temporal_blend,
-            time: self.time,
             prev_jitter,
             delta_time: ctx.delta_time.clamp(0.0, 0.25),
             grid: self.grid,
@@ -1181,17 +1215,7 @@ impl RenderPass for VolumetricFogPass {
             // from the eye, which means nothing in a parallel projection, and
             // a haze over a drawing meant for measuring defeats it.
             enabled: (self.active && !orthographic(ctx.camera_data)) as u32,
-            origin_hi: origin_hi.extend(0.0).to_array(),
-            origin_lo: (ctx.world_origin - origin_hi.as_dvec3())
-                .as_vec3()
-                .extend(0.0)
-                .to_array(),
-            noise_phase: ctx
-                .world_origin
-                .map(|x| x.rem_euclid(SMOKE_PERIOD))
-                .as_vec3()
-                .extend(0.0)
-                .to_array(),
+            ..FogGlobals::of_medium(ctx.world_origin, self.time)
         };
         ctx.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));

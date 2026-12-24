@@ -50,6 +50,16 @@ tier reduces lighting to one eighth as many samples, but does not reduce the
 or synchronous allocation. `light_samples=0` selects 16/24 samples for economical/
 high quality; explicit counts are clamped to 8–32. Light-path optical depth through soft-edged media needs this many samples: with 4 the quadrature error forms diagonal creases and stripes.
 
+## Rays that meet the fog
+
+`rays::tracer` is the fog's medium tracer on the frame's ray streams
+(`RegisterRayTracer::medium_tracer`): it answers only consumers that cross media
+(the reference path tracer), from the same rows and the same density
+(`shaders/fog_medium.wgsl`), without the froxel grid's cells, distance or history.
+Every medium is walked by delta tracking whose bound follows the height, so a ray to
+the sky costs a few steps. A medium with emission and no extinction is never met.
+The per-view settings (range, `enabled`) are the grid's: the tracer does not read them.
+
 ## Producer and consumer contract
 
 Declare/read `shadow_matrices`, `shadow_atlas`, and optional
