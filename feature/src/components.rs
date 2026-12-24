@@ -162,7 +162,11 @@ pub struct VolumetricFogSettingsRow {
     pub history_rejection: f32,
     pub light_samples: u32,
     pub history_epoch: u32,
-    pub _pad: [f32; 2],
+    /// 1: the fog takes no ambient light from the GI probes.
+    pub ambient_off: u32,
+    /// 1: the sun and lights scatter once, with no shadow of the fog on
+    /// itself; 0: the multiple-scattering estimate.
+    pub single_scattering: u32,
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit
@@ -188,7 +192,8 @@ impl Default for VolumetricFogSettingsRow {
             history_rejection: 0.8,
             light_samples: 0,
             history_epoch: 0,
-            _pad: [0.0; 2],
+            ambient_off: 0,
+            single_scattering: 0,
         }
     }
 }

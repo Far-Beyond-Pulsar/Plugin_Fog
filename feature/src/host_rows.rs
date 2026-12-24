@@ -113,10 +113,11 @@ pub struct VolumetricFogSettingsComponent {
     #[gpu]
     pub history_epoch: u32,
     #[gpu]
-    pub _pad: [f32; 2],
+    pub ambient_off: u32,
+    pub single_scattering: u32,
 }
 
-same_layout!(VolumetricFogSettingsComponent, crate::VolumetricFogSettingsRow, crate::VOLUMETRIC_FOG_SETTINGS, "volumetric_fog_settings"; active, view_id, quality, enabled, max_distance, light_max_distance, temporal_blend, history_rejection, light_samples, history_epoch, _pad);
+same_layout!(VolumetricFogSettingsComponent, crate::VolumetricFogSettingsRow, crate::VOLUMETRIC_FOG_SETTINGS, "volumetric_fog_settings"; active, view_id, quality, enabled, max_distance, light_max_distance, temporal_blend, history_rejection, light_samples, history_epoch, ambient_off, single_scattering);
 
 impl Default for GlobalFogComponent {
     fn default() -> Self {

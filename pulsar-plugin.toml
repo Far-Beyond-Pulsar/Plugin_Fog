@@ -19,6 +19,8 @@ requires = [
   { id = "pulsar.foliage.api", optional = true },
   { id = "pulsar.meshes.api", optional = true },
   { id = "pulsar.materials.api", optional = true },
+  # The probes the volumetric fog's ambient light comes from.
+  { id = "pulsar.gi.api", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it

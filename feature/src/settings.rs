@@ -64,6 +64,25 @@ pub static FOG: Group = Group {
             1000.0,
             "Metres from the eye that lights are sampled into the fog",
         ),
+        toggle(
+            "ambient_light",
+            "Fog Ambient Light",
+            "Lighting",
+            true,
+            "Light the fog by the bounced and sky light round it, from the GI probes",
+        ),
+        pick(
+            "scattering",
+            "Fog Scattering",
+            "Lighting",
+            &[
+                choice("multiple", "Multiple, self-shadowed"),
+                choice("single", "Single"),
+            ],
+            "multiple",
+            "How the sun and lights scatter in the fog: an estimate of repeated scattering with \
+             the fog shading itself, or one scattering with no self-shadow",
+        ),
         number(
             "temporal_blend",
             "Fog Responsiveness",
@@ -110,6 +129,8 @@ impl FogSettings {
                 enabled: u32::from(settings.bool("enabled")),
                 quality: u32::from(settings.text("quality") == "high"),
                 light_samples: settings.text("light_samples").parse().unwrap_or(0),
+                ambient_off: u32::from(!settings.bool("ambient_light")),
+                single_scattering: u32::from(settings.text("scattering") == "single"),
                 max_distance: number("max_distance"),
                 light_max_distance: number("light_max_distance"),
                 temporal_blend: number("temporal_blend"),

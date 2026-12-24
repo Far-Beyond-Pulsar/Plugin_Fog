@@ -4,6 +4,8 @@
 //!use frame_sky
 //!use sky_table
 //!use light_list
+//!use gi_common
+//!use gi_sample
 //
 // Volumetric fog — froxel grid (Hillaire, "Physically Based and Unified Volumetric
 // Rendering in Frostbite", SIGGRAPH 2015).
@@ -101,6 +103,10 @@ struct FogGlobals {
 @group(0) @binding(27) var<uniform>      sky_frame: SkyFrame;
 /// The sky's irradiance anywhere in the air (`sky_table_eval`).
 @group(0) @binding(28) var<uniform>      sky_table: array<vec4<f32>, SKY_TABLE_VEC4S>;
+// The GI probes (`gi_sample`), which light the medium from the surfaces and
+// sky round it; zeroed where none are published.
+@group(0) @binding(31) var<uniform>      frame_gi: GiFrame;
+@group(0) @binding(32) var<storage, read> gi_probes: array<u32>;
 /// Previous frame's scattering grid, for temporal reprojection.
 @group(0) @binding(7) var                scatter_history: texture_3d<f32>;
 @group(0) @binding(8) var                linear_samp:     sampler;
@@ -124,7 +130,7 @@ struct LocalMedium {
 struct RenderSettings {
     occupied: u32, view_id: u32, quality: u32, enabled: u32,
     max_distance: f32, light_max_distance: f32, temporal_blend: f32, history_rejection: f32,
-    light_samples: u32, history_epoch: u32, _pad: vec2<u32>,
+    light_samples: u32, history_epoch: u32, ambient_off: u32, single_scattering: u32,
 }
 struct ActiveMedia {
     _reserved_header: u32,
@@ -145,7 +151,9 @@ struct ActiveMedia {
     epoch: u32,
     previous_light_hash: u32,
     last_active: u32,
-    _reserved: array<u32, 12>,
+    ambient_off: u32,
+    single_scattering: u32,
+    _reserved: array<u32, 10>,
     globals: array<u32, 64>,
     locals: array<u32, 64>,
     // Every active light row, in row order; the buffer holds one slot per
@@ -226,6 +234,8 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
     media_list.history_rejection = 0.8;
     media_list.light_max_distance = range;
     media_list.light_samples = 16u;
+    media_list.ambient_off = 0u;
+    media_list.single_scattering = 0u;
     if selected != 0xffffffffu {
         let s = render_settings[selected];
         quality = min(s.quality, 1u);
@@ -236,6 +246,8 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         media_list.history_rejection = finite_clamp(s.history_rejection, 0.01, 1.0);
         media_list.light_max_distance = finite_clamp(s.light_max_distance, 0.1, 100000.0);
         media_list.light_samples = select(clamp(s.light_samples, 8u, 32u), select(16u, 24u, quality == 1u), s.light_samples == 0u);
+        media_list.ambient_off = s.ambient_off;
+        media_list.single_scattering = s.single_scattering;
     }
     // Grow (never shrink) the range to the farthest bounded medium, in coarse
     // geometric steps so it does not change every frame as the camera moves:
@@ -924,13 +936,20 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
     // cos = 1 looking straight at the light, so g > 0 peaks into the sun.
     let cos_theta = dot(view_dir, to_light);
     let g = clamp(anisotropy, -0.95, 0.95);
+    let single = media_list.single_scattering != 0u;
     // ABI adapter: decay was unused; it now controls geometric fog-shadow
     // strength. FogMedium absorption remains physical even with geometry opt-out.
     let shadow_strength = finite_clamp(light.god_rays_decay, 0.0, 1.0);
     var vis = vec3<f32>(1.0);
     if shadow_strength > 0.0 && atten > 0.0 { vis = mix(vec3<f32>(1.0), shaft_visibility_averaged(light_idx, p), shadow_strength); }
     if all(vis <= vec3<f32>(0.0)) || atten <= 0.0 { return vec3<f32>(0); }
-    let scatter = multiple_scattering(medium_transmittance(eval_pos, to_light, shadow_distance), cos_theta, g);
+    // Single scattering: the plain phase, and no shadow of the medium on itself.
+    var scatter: f32;
+    if single {
+        scatter = helio_hg_phase(cos_theta, g);
+    } else {
+        scatter = multiple_scattering(medium_transmittance(eval_pos, to_light, shadow_distance), cos_theta, g);
+    }
 
     let radiance = light.color_intensity.rgb * light.color_intensity.w * sun_air(light, p, to_light);
     return radiance * atten * scatter * vis
@@ -1052,6 +1071,25 @@ fn sky_inscatter(p: vec3<f32>, ray_dir: vec3<f32>, g: f32) -> vec3<f32> {
     return max(mean + 0.75 * g * (ahead - behind) + 4.0 * g * g * (along - mean), vec3<f32>(0.0));
 }
 
+/// The light from round `p` (surfaces and sky, as the GI probes hold them)
+/// that a medium of phase `g` scatters toward the camera along `ray_dir`, per
+/// unit of scattering: the probes' L1 irradiance under the Henyey-Greenstein
+/// lobe as in `sky_inscatter`, the open sky standing in for what the probes do
+/// not hold (past the clipmap). Zero without probes.
+fn ambient_inscatter(p: vec3<f32>, ray_dir: vec3<f32>, g: f32) -> vec3<f32> {
+    // A zeroed stand-in frame has no probe spacing: no probes published.
+    if frame_gi.levels[0].origin.w <= 0.0 || media_list.ambient_off != 0u { return vec3<f32>(0.0); }
+    let probes = gi_point_light_filled(p - cameras[0].position_near.xyz);
+    let ahead = gi_light_irradiance(probes.light, ray_dir);
+    let behind = gi_light_irradiance(probes.light, -ray_dir);
+    var light = max(0.5 * (ahead + behind) + 0.75 * g * (ahead - behind), vec3<f32>(0.0));
+    let open = 1.0 - clamp(probes.held, 0.0, 1.0);
+    if open > 0.001 && sky_frame.planet.w >= 0.5 {
+        light += sky_inscatter(p, ray_dir, g) * open;
+    }
+    return light;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims = media_list.grid;
@@ -1147,8 +1185,9 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
             if overflow { index = light_index(li); } else { index = clusters[cluster].lights[li]; }
             radiance += inscatter_from_light(index, p, ray_dir, medium.anisotropy);
         }
-        // With no actual illumination, scattering is zero. Sky/indirect
-        // illumination needs an explicit radiance source, never a constant.
+        // With no actual illumination, scattering is zero: the light from
+        // round the froxel has an explicit source, never a constant.
+        radiance += ambient_inscatter(p, ray_dir, clamp(medium.anisotropy, -0.95, 0.95));
         scattering = radiance * by_lights;
     }
     if any(sky_lit > vec3<f32>(0.0)) {

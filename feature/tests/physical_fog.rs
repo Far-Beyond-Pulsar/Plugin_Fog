@@ -1516,3 +1516,92 @@ fn bounded_volume_beyond_configured_range_is_not_clipped() {
         "distant volume was clipped by the fog far plane"
     );
 }
+
+/// The fog's light from round a point is the GI probes': probes that hold the
+/// same irradiance / pi from every side give a medium that radiance per unit
+/// of scattering, and none where nothing publishes probes or the view's
+/// setting is off.
+#[test]
+fn ambient_light_is_the_probes_and_nothing_without_them() {
+    let (device, queue) = gpu();
+    let source = format!(
+        "{}\n{}",
+        helio_pass_volumetric_fog::shader_source(),
+        r#"
+@group(0) @binding(40) var<storage, read_write> result: vec4<f32>;
+@compute @workgroup_size(1) fn probe_ambient() {
+    result = vec4<f32>(ambient_inscatter(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, -1.0), 0.4), 1.0);
+}
+"#
+    );
+    let shader = helio_core::shader::module(&device, "fog ambient", &source);
+    let probe = pipeline(&device, &shader, "probe_ambient");
+    let storage = wgpu::BufferUsages::STORAGE;
+    let uniform = wgpu::BufferUsages::UNIFORM;
+    // `GiFrame`: level 0 a 24-probe grid of 1 m round the camera at the origin.
+    let mut frame = [0u32; 64];
+    for (word, value) in [-11.5f32, -11.5, -11.5, 1.0].into_iter().enumerate() {
+        frame[word] = value.to_bits();
+    }
+    let published = buffer(&device, bytemuck::cast_slice(&frame), uniform);
+    let absent = buffer(&device, &[0; 256], uniform);
+    // Level 0's records, each active, seeing far, and holding a constant of
+    // 3.546875 * 0.282095 (the harmonics' first coefficient, as `f16`).
+    let mut records = vec![0u32; 13824 * 72];
+    for record in records.as_chunks_mut::<72>().0 {
+        record[0] = 0x4318_4318;
+        record[1] = 0x0000_4318;
+        record[6] = 1 | (1 << 8);
+        record[8..].fill(0x70E2_5640);
+    }
+    let records = buffer(&device, bytemuck::cast_slice(&records), storage);
+    let camera = buffer(
+        &device,
+        &vec![0; 2 * std::mem::size_of::<GpuCameraUniforms>()],
+        storage,
+    );
+    let sky_frame = buffer(
+        &device,
+        &vec![0; helio_frame_api::lighting::sky::SKY_FRAME_BYTES as usize],
+        uniform,
+    );
+    let sky_table = buffer(
+        &device,
+        &vec![0; helio_frame_api::lighting::sky::SKY_TABLE_BYTES as usize],
+        uniform,
+    );
+    // `ActiveMedia`: word 20 is `ambient_off`.
+    let mut media = [0u32; 288];
+    let on = buffer(&device, bytemuck::cast_slice(&media), storage);
+    media[20] = 1;
+    let off = buffer(&device, bytemuck::cast_slice(&media), storage);
+    let value = |frame: &wgpu::Buffer, media: &wgpu::Buffer| {
+        let output = buffer(&device, &[0; 16], storage | wgpu::BufferUsages::COPY_SRC);
+        let bg = group(
+            &device,
+            &probe,
+            &[
+                (0, &camera),
+                (12, media),
+                (27, &sky_frame),
+                (28, &sky_table),
+                (31, frame),
+                (32, &records),
+                (40, &output),
+            ],
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        run(
+            &mut CommandRecorder::from_encoder(&mut encoder),
+            &probe,
+            &bg,
+        );
+        queue.submit([encoder.finish()]);
+        floats(&read(&device, &queue, &output))
+    };
+    for channel in &value(&published, &on)[..3] {
+        near(*channel, 1.0, 0.01);
+    }
+    assert_eq!(&value(&absent, &on)[..3], &[0.0; 3]);
+    assert_eq!(&value(&published, &off)[..3], &[0.0; 3]);
+}
