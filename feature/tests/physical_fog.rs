@@ -775,7 +775,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
         wgpu::BufferUsages::UNIFORM,
     );
     entries.push(wgpu::BindGroupEntry {
-        binding: 27,
+        binding: 29,
         resource: no_sky.as_entire_binding(),
     });
     let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1517,91 +1517,168 @@ fn bounded_volume_beyond_configured_range_is_not_clipped() {
     );
 }
 
-/// The fog's light from round a point is the GI probes': probes that hold the
-/// same irradiance / pi from every side give a medium that radiance per unit
-/// of scattering, and none where nothing publishes probes or the view's
-/// setting is off.
-#[test]
-fn ambient_light_is_the_probes_and_nothing_without_them() {
+/// Publishes the light the air holds, the same everywhere.
+struct EvenAirLight(wgpu::TextureView);
+
+const AIR_LIGHT: [f32; 3] = [0.25, 0.5, 1.0];
+
+impl EvenAirLight {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        use wgpu::util::DeviceExt;
+        let halves = AIR_LIGHT.map(|c| ((c.log2() as i32 + 15) as u16) << 10);
+        let texel = [halves[0], halves[1], halves[2], 0x3c00];
+        let texture = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("even air light"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: helio_frame_api::air_light::FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&texel),
+        );
+        Self(texture.create_view(&Default::default()))
+    }
+}
+
+impl helio_core::RenderPass for EvenAirLight {
+    fn name(&self) -> &'static str {
+        "Even air light"
+    }
+    fn writes(&self) -> &'static [&'static str] {
+        &[helio_frame_api::air_light::VOLUME]
+    }
+    fn publish<'a>(&self, registry: &mut helio_core::ResourceRegistry<'a>) {
+        registry.write_texture_binding(helio_frame_api::air_light::VOLUME, &self.0, "test");
+    }
+    fn execute(&mut self, _: &mut helio_core::PassContext) -> helio_core::Result<()> {
+        Ok(())
+    }
+}
+
+/// The integrated fog (`rgb` in-scattered, `a` transmittance) of an even
+/// medium at the far end of a column, with no light but an even one from all
+/// sides ([`AIR_LIGHT`]).
+fn fog_under_an_even_light(extinction: f32, albedo: f32, anisotropy: f32) -> [f32; 4] {
     let (device, queue) = gpu();
-    let source = format!(
-        "{}\n{}",
-        helio_pass_volumetric_fog::shader_source(),
-        r#"
-@group(0) @binding(40) var<storage, read_write> result: vec4<f32>;
-@compute @workgroup_size(1) fn probe_ambient() {
-    result = vec4<f32>(ambient_inscatter(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, -1.0), 0.4), 1.0);
+    let mut scene = scene(device.clone(), queue.clone());
+    let (mut world, mirror) = world(&scene);
+    let entity = world.spawn();
+    world.insert(
+        entity,
+        GlobalFogComponent {
+            extinction,
+            albedo: [albedo; 3],
+            anisotropy,
+            ..Default::default()
+        },
+    );
+    let settings = world.spawn();
+    world.insert(
+        settings,
+        VolumetricFogSettingsComponent {
+            max_distance: 100.,
+            ..Default::default()
+        },
+    );
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            r#"
+@group(0) @binding(0) var fog: texture_3d<f32>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>, 1>;
+@compute @workgroup_size(1) fn main() {
+    result[0] = textureLoad(fog, vec3<i32>(textureDimensions(fog) / vec3<u32>(2u, 2u, 1u)) - vec3<i32>(0, 0, 1), 0);
 }
 "#
+            .into(),
+        ),
+    });
+    let output = buffer(
+        &device,
+        &[0; 16],
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     );
-    let shader = helio_core::shader::module(&device, "fog ambient", &source);
-    let probe = pipeline(&device, &shader, "probe_ambient");
-    let storage = wgpu::BufferUsages::STORAGE;
-    let uniform = wgpu::BufferUsages::UNIFORM;
-    // `GiFrame`: level 0 a 24-probe grid of 1 m round the camera at the origin.
-    let mut frame = [0u32; 64];
-    for (word, value) in [-11.5f32, -11.5, -11.5, 1.0].into_iter().enumerate() {
-        frame[word] = value.to_bits();
+    let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
+    graph.add_pass(Box::new(EvenAirLight::new(&device, &queue)));
+    graph.add_pass(Box::new(
+        VolumetricFogPass::new(&device).with_air_light(Some(helio_frame_api::air_light::VOLUME)),
+    ));
+    graph.add_pass(Box::new(ReadFog {
+        pipeline: pipeline(&device, &shader, "main"),
+        output: output.clone(),
+    }));
+    graph.lock(320, 180);
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: 320,
+            height: 180,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let target = target.create_view(&Default::default());
+    for _ in 0..3 {
+        world.flush_gpu_mirror(&queue);
+        let handles = mirror
+            .store()
+            .buffer_registry()
+            .keys()
+            .into_iter()
+            .filter_map(|key| {
+                mirror
+                    .store()
+                    .resolve_buffer_handle(key)
+                    .map(|handle| (key, handle))
+            });
+        scene.projection = SceneBufferProjection::from_handles(handles);
+        scene.frame += 1;
+        graph.execute(&mut scene, &target, &target).unwrap();
     }
-    let published = buffer(&device, bytemuck::cast_slice(&frame), uniform);
-    let absent = buffer(&device, &[0; 256], uniform);
-    // Level 0's records, each active, seeing far, and holding a constant of
-    // 3.546875 * 0.282095 (the harmonics' first coefficient, as `f16`).
-    let mut records = vec![0u32; 13824 * 72];
-    for record in records.as_chunks_mut::<72>().0 {
-        record[0] = 0x4318_4318;
-        record[1] = 0x0000_4318;
-        record[6] = 1 | (1 << 8);
-        record[8..].fill(0x70E2_5640);
-    }
-    let records = buffer(&device, bytemuck::cast_slice(&records), storage);
-    let camera = buffer(
-        &device,
-        &vec![0; 2 * std::mem::size_of::<GpuCameraUniforms>()],
-        storage,
-    );
-    let sky_frame = buffer(
-        &device,
-        &vec![0; helio_frame_api::lighting::sky::SKY_FRAME_BYTES as usize],
-        uniform,
-    );
-    let sky_table = buffer(
-        &device,
-        &vec![0; helio_frame_api::lighting::sky::SKY_TABLE_BYTES as usize],
-        uniform,
-    );
-    // `ActiveMedia`: word 20 is `ambient_off`.
-    let mut media = [0u32; 288];
-    let on = buffer(&device, bytemuck::cast_slice(&media), storage);
-    media[20] = 1;
-    let off = buffer(&device, bytemuck::cast_slice(&media), storage);
-    let value = |frame: &wgpu::Buffer, media: &wgpu::Buffer| {
-        let output = buffer(&device, &[0; 16], storage | wgpu::BufferUsages::COPY_SRC);
-        let bg = group(
-            &device,
-            &probe,
-            &[
-                (0, &camera),
-                (12, media),
-                (27, &sky_frame),
-                (28, &sky_table),
-                (31, frame),
-                (32, &records),
-                (40, &output),
-            ],
+    floats(&read(&device, &queue, &output)).try_into().unwrap()
+}
+
+/// The white furnace: a medium that absorbs nothing, under the same light from
+/// all sides, looks like that light wherever it hides what is behind it,
+/// whatever its phase function; one of albedo 1/2 like half of it, a thin one
+/// as far as it is opaque.
+#[test]
+fn fog_under_an_even_light_looks_like_that_light() {
+    for (extinction, albedo, anisotropy) in [
+        (0.2, 1.0, 0.0),
+        (0.2, 1.0, 0.8),
+        (0.2, 0.5, 0.0),
+        (0.005, 1.0, 0.0),
+    ] {
+        let [r, g, b, transmittance] = fog_under_an_even_light(extinction, albedo, anisotropy);
+        for (seen, light) in [r, g, b].into_iter().zip(AIR_LIGHT) {
+            let want = light * albedo * (1.0 - transmittance);
+            // The grid's halves and its slices' closed-form steps: 1%.
+            assert!(
+                (seen - want).abs() < 0.01 * light,
+                "extinction {extinction}, albedo {albedo}, g {anisotropy}: {seen}, want {want} \
+                 (transmittance {transmittance})"
+            );
+        }
+        let depth = 100.0 * extinction;
+        assert!(
+            transmittance <= (-depth * 0.9f32).exp() + 1e-3,
+            "{transmittance} over 100 m of {extinction}"
         );
-        let mut encoder = device.create_command_encoder(&Default::default());
-        run(
-            &mut CommandRecorder::from_encoder(&mut encoder),
-            &probe,
-            &bg,
-        );
-        queue.submit([encoder.finish()]);
-        floats(&read(&device, &queue, &output))
-    };
-    for channel in &value(&published, &on)[..3] {
-        near(*channel, 1.0, 0.01);
     }
-    assert_eq!(&value(&absent, &on)[..3], &[0.0; 3]);
-    assert_eq!(&value(&published, &off)[..3], &[0.0; 3]);
 }

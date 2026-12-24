@@ -22,7 +22,10 @@ rows are inert, including holes before a component's first entity index.
 One world unit is one metre. Extinction is absorption plus scattering in inverse
 metres; albedo is the scattering fraction; emission is scene-linear radiance per
 metre, independent of extinction. Media overlap additively. Anisotropy uses a
-scattering-weighted effective HG phase. There is no arbitrary ambient source.
+scattering-weighted effective HG phase. The light from all sides is the frame's
+(`helio_frame_api::air_light`: the sky's and its ground's, mixed towards a
+registered source of the scene's bounce where one exists), one filtered fetch per froxel; without a publisher there
+is none, never a constant in its place.
 
 `sky_lit_from` (metres; 0, the default, is off) lights the global medium by the
 sky alone beyond that distance from the camera: no sun, lamp or shadow there,
@@ -111,8 +114,9 @@ The stable segment integral uses its series expansion near zero optical depth.
 The grids remain half precision; extreme radiance is clamped at 65504 and very
 small coefficients can underflow. History rejection favors prompt response to
 light/shadow changes over temporal smoothing. This is single scattering with an
-effective HG phase, not multiple scattering. Sky/indirect illumination and
-IES/gobo sampling are not added. Each pass instance handles one view (camera
+effective HG phase, not multiple scattering, for the lights tested one by one;
+the light from all sides is not dimmed by the medium it crosses, which is exact
+where the medium absorbs nothing. IES/gobo sampling is not added. Each pass instance handles one view (camera
 slot zero); stereo views need separate pass instances/outputs.
 
 ## Ray fog: the sun's maps on the ray tier

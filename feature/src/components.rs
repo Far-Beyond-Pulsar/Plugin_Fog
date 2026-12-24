@@ -162,7 +162,7 @@ pub struct VolumetricFogSettingsRow {
     pub history_rejection: f32,
     pub light_samples: u32,
     pub history_epoch: u32,
-    /// 1: the fog takes no ambient light from the GI probes.
+    /// 1: the fog takes none of the frame's air light (the light from all sides).
     pub ambient_off: u32,
     /// 1: the sun and lights scatter once, with no shadow of the fog on
     /// itself; 0: the multiple-scattering estimate.

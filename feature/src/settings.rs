@@ -69,7 +69,7 @@ pub static FOG: Group = Group {
             "Fog Ambient Light",
             "Lighting",
             true,
-            "Light the fog by the bounced and sky light round it, from the GI probes",
+            "Light the fog by the light round it from all sides (the frame's air light)",
         ),
         pick(
             "scattering",

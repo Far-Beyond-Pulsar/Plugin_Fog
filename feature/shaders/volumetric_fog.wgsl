@@ -4,8 +4,6 @@
 //!use frame_sky
 //!use sky_table
 //!use light_list
-//!use gi_common
-//!use gi_sample
 //
 // Volumetric fog — froxel grid (Hillaire, "Physically Based and Unified Volumetric
 // Rendering in Frostbite", SIGGRAPH 2015).
@@ -100,13 +98,12 @@ struct FogGlobals {
 @group(0) @binding(25) var<uniform>      sun_transmittance_frame: SunTransmittanceFrame;
 // The frame's sky, for the air the sun's light crosses on its way to the
 // medium (`sun_air`); zeroed when the frame has no atmosphere.
-@group(0) @binding(27) var<uniform>      sky_frame: SkyFrame;
+@group(0) @binding(29) var<uniform>      sky_frame: SkyFrame;
 /// The sky's irradiance anywhere in the air (`sky_table_eval`).
 @group(0) @binding(28) var<uniform>      sky_table: array<vec4<f32>, SKY_TABLE_VEC4S>;
-// The GI probes (`gi_sample`), which light the medium from the surfaces and
-// sky round it; zeroed where none are published.
-@group(0) @binding(31) var<uniform>      frame_gi: GiFrame;
-@group(0) @binding(32) var<storage, read> gi_probes: array<u32>;
+// The light the air holds from all sides (the frame's `air_light`: the sky
+// and what the scene bounces), one dark cell when none is published.
+@group(0) @binding(27) var               air_light: texture_3d<f32>;
 /// Previous frame's scattering grid, for temporal reprojection.
 @group(0) @binding(7) var                scatter_history: texture_3d<f32>;
 @group(0) @binding(8) var                linear_samp:     sampler;
@@ -1071,25 +1068,6 @@ fn sky_inscatter(p: vec3<f32>, ray_dir: vec3<f32>, g: f32) -> vec3<f32> {
     return max(mean + 0.75 * g * (ahead - behind) + 4.0 * g * g * (along - mean), vec3<f32>(0.0));
 }
 
-/// The light from round `p` (surfaces and sky, as the GI probes hold them)
-/// that a medium of phase `g` scatters toward the camera along `ray_dir`, per
-/// unit of scattering: the probes' L1 irradiance under the Henyey-Greenstein
-/// lobe as in `sky_inscatter`, the open sky standing in for what the probes do
-/// not hold (past the clipmap). Zero without probes.
-fn ambient_inscatter(p: vec3<f32>, ray_dir: vec3<f32>, g: f32) -> vec3<f32> {
-    // A zeroed stand-in frame has no probe spacing: no probes published.
-    if frame_gi.levels[0].origin.w <= 0.0 || media_list.ambient_off != 0u { return vec3<f32>(0.0); }
-    let probes = gi_point_light_filled(p - cameras[0].position_near.xyz);
-    let ahead = gi_light_irradiance(probes.light, ray_dir);
-    let behind = gi_light_irradiance(probes.light, -ray_dir);
-    var light = max(0.5 * (ahead + behind) + 0.75 * g * (ahead - behind), vec3<f32>(0.0));
-    let open = 1.0 - clamp(probes.held, 0.0, 1.0);
-    if open > 0.001 && sky_frame.planet.w >= 0.5 {
-        light += sky_inscatter(p, ray_dir, g) * open;
-    }
-    return light;
-}
-
 @compute @workgroup_size(8, 8, 1)
 fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims = media_list.grid;
@@ -1185,9 +1163,10 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
             if overflow { index = light_index(li); } else { index = clusters[cluster].lights[li]; }
             radiance += inscatter_from_light(index, p, ray_dir, medium.anisotropy);
         }
-        // With no actual illumination, scattering is zero: the light from
-        // round the froxel has an explicit source, never a constant.
-        radiance += ambient_inscatter(p, ray_dir, clamp(medium.anisotropy, -0.95, 0.95));
+        // What arrives from all sides, whatever the phase function.
+        if media_list.ambient_off == 0u {
+            radiance += air_light_at(air_light, linear_samp, uv, view_depth);
+        }
         scattering = radiance * by_lights;
     }
     if any(sky_lit > vec3<f32>(0.0)) {
