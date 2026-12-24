@@ -41,9 +41,12 @@ pub use settings::{RayFogSettings, SunVisibility, RAY_FOG};
 /// wispy volumes drift with.
 #[cfg(feature = "gpu")]
 pub const RAY_FOG_WIND: &str = "ray_fog_wind";
-/// Graph key of the scene colour with ray fog added.
+/// Graph keys of the fog as a layer of the frame's media
+/// (`helio_frame_api::media::MediaLayer`): its light and its distances.
 #[cfg(feature = "gpu")]
-pub const RAY_FOGGED_HDR: &str = "ray_fogged_hdr";
+pub const RAY_FOG_LAYER: &str = "ray_fog_layer";
+#[cfg(feature = "gpu")]
+pub const RAY_FOG_LAYER_INFO: &str = "ray_fog_layer_info";
 /// The global rows' buffer (`RayFogRow`, one per view, [`MAX_GLOBAL_ROWS`]).
 #[cfg(feature = "gpu")]
 pub const RAY_FOG_GLOBAL: &str = "ray_fog_global";
@@ -96,8 +99,6 @@ pub(crate) const MARCH_SHADER: &str = include_str!("../shaders/ray_fog_march.wgs
 pub(crate) const TEMPORAL_SHADER: &str = include_str!("../shaders/ray_fog_temporal.wgsl");
 #[cfg(test)]
 pub(crate) const NOISE_SHADER: &str = include_str!("../shaders/ray_fog_noise.wgsl");
-#[cfg(test)]
-pub(crate) const COMPOSITE_SHADER: &str = include_str!("../shaders/ray_fog_composite.wgsl");
 
 #[cfg(test)]
 mod tests;

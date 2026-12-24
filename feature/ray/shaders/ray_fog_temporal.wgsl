@@ -2,7 +2,7 @@
 
 // ── Ray fog: temporal accumulation ───────────────────────────────────────────
 //
-// A fog has no surface to reproject by, so the march's alpha is the in-scatter
+// A fog has no surface to reproject by, so the march's info holds the in-scatter
 // weighted mean distance along the pixel's ray, and the history is read where
 // that point was last frame (rotation is exact; translation is exact at that
 // distance). The history is clipped to the current neighbourhood's mean and
@@ -23,6 +23,8 @@ struct TemporalParams {
 @group(0) @binding(3) var history: texture_2d<f32>;
 @group(0) @binding(4) var linear_samp: sampler;
 @group(0) @binding(5) var out_history: texture_storage_2d<rgba16float, write>;
+// x: the mean distance of the current light, metres.
+@group(0) @binding(6) var info: texture_2d<f32>;
 
 // How many spreads of the neighbourhood the history may lie from its mean.
 const CLIP_SPREADS: f32 = 1.25;
@@ -63,7 +65,7 @@ fn cs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ndc = helio_uv_to_ndc(uv) + cameras[0].jitter_frame.xy;
         let far_point = cameras[0].view_proj_inv * vec4<f32>(ndc, 0.0, 1.0);
         let dir = normalize(far_point.xyz - far_point.w * eye);
-        let world = eye + dir * c.a;
+        let world = eye + dir * textureLoad(info, px, 0).x;
         let prev = cameras[0].prev_view_proj * vec4<f32>(world, 1.0);
         if prev.w > 0.0 {
             let prev_uv = helio_ndc_to_uv(prev.xy / prev.w);
@@ -71,7 +73,7 @@ fn cs_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let h = textureSampleLevel(history, linear_samp, prev_uv, 0.0);
                 if all_finite(h) {
                     let clipped = clamp(h.rgb, mean - spread * CLIP_SPREADS, mean + spread * CLIP_SPREADS);
-                    result = vec4<f32>(mix(clipped, c.rgb, params.blend), mix(h.a, c.a, params.blend));
+                    result = vec4<f32>(mix(clipped, c.rgb, params.blend), c.a);
                 }
             }
         }
