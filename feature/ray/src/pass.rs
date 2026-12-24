@@ -404,7 +404,7 @@ fn half_to_f32(bits: u16) -> f32 {
 
 impl RayFogPass {
     /// The snippets the march's shader reads on the shadow-atlas path.
-    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 8] {
+    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 9] {
         [
             helio_frame_api::media::SNIPPET,
             helio_light_api::LIGHT_LIST_SNIPPET,
