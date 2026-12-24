@@ -69,6 +69,10 @@ use bytemuck::{Pod, Zeroable};
 #[cfg(feature = "gpu")]
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 #[cfg(feature = "gpu")]
+use helio_frame_api::lighting::sky::{
+    SKY_FRAME, SKY_FRAME_BYTES, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_BYTES, SKY_TABLE_SNIPPET,
+};
+#[cfg(feature = "gpu")]
 use helio_frame_api::lighting::sun_transmittance::{self, SunTransmittance};
 
 pub mod components;
@@ -166,17 +170,20 @@ const OCCLUDERS_GROUP: u32 = 2;
 #[cfg(feature = "gpu")]
 fn shared_source() -> String {
     // The terrain's sun occlusion (`//!use sun_occlusion`), the frame's
-    // sun transmittance (`//!use sun_transmittance`), the lights' row
+    // sun transmittance (`//!use sun_transmittance`) and sky
+    // (`//!use frame_sky`, `//!use sky_table`), the lights' row
     // (`//!use light_list`), the frame's media grid mapping
     // (`//!use frame_media`) and the light the air holds
     // (`//!use frame_air_light`) ahead of it; the prelude is the module's to
     // resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         helio_frame_api::media::SNIPPET.source,
         helio_frame_api::air_light::SNIPPET.source,
         helio_light_api::SUN_OCCLUSION_SNIPPET.source,
         helio_frame_api::lighting::sun_transmittance::SNIPPET.source,
+        SKY_SNIPPET.source,
+        SKY_TABLE_SNIPPET.source,
         helio_light_api::LIGHT_LIST_SNIPPET.source,
         include_str!("../shaders/volumetric_fog.wgsl"),
     )
@@ -305,6 +312,10 @@ pub struct VolumetricFogPass {
     /// (the clouds' shadow), if any; and what stands in for none.
     sun_transmittance: Option<SunTransmittance>,
     fallback_sun_transmittance: (wgpu::TextureView, wgpu::Buffer),
+    /// No atmosphere: a zeroed sky frame, through which the sun arrives whole.
+    fallback_sky: wgpu::Buffer,
+    /// The same of its table, which nothing reads without an atmosphere.
+    fallback_sky_table: wgpu::Buffer,
     /// The volume of the light the air holds that the graph gave this pass
     /// (`helio_frame_api::air_light::request`), if any; and what stands in
     /// for none.
@@ -323,7 +334,7 @@ pub struct VolumetricFogPass {
     write_idx: usize,
 
     inject_bg: [Option<wgpu::BindGroup>; 2],
-    inject_bg_key: Option<[wgpu::Buffer; 6]>,
+    inject_bg_key: Option<[wgpu::Buffer; 8]>,
     inject_shadow: Option<InjectViews>,
     integrate_g0_bg: Option<wgpu::BindGroup>,
     integrate_bg: [Option<wgpu::BindGroup>; 2],
@@ -582,8 +593,10 @@ impl VolumetricFogPass {
                 count: None,
             },
             uniform(25),
-            tex3d(27), // the light the air holds
-            tex3d(7),  // scatter history
+            uniform(29), // the frame's sky
+            uniform(28), // and its table
+            tex3d(27),   // the light the air holds
+            tex3d(7),    // scatter history
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
                 visibility: cv,
@@ -910,6 +923,18 @@ impl VolumetricFogPass {
             ),
             sun_transmittance: None,
             fallback_sun_transmittance: sun_transmittance::stand_in(device),
+            fallback_sky: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Fog No Sky"),
+                size: SKY_FRAME_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: false,
+            }),
+            fallback_sky_table: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Fog No Sky Table"),
+                size: SKY_TABLE_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM,
+                mapped_at_creation: false,
+            }),
             air_light: None,
             no_air_light: helio_frame_api::air_light::stand_in(device),
             inject_pipeline,
@@ -1016,6 +1041,8 @@ impl RenderPass for VolumetricFogPass {
     }
 
     fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
+        builder.read_optional(SKY_FRAME);
+        builder.read_optional(SKY_TABLE);
         if let Some(air_light) = self.air_light {
             builder.read_optional(air_light);
         }
@@ -1264,6 +1291,14 @@ impl RenderPass for VolumetricFogPass {
                 &self.fallback_sun_transmittance.1,
             ));
 
+        let sky_frame = ctx
+            .registry
+            .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(SKY_FRAME))
+            .unwrap_or(&self.fallback_sky);
+        let sky_table = ctx
+            .registry
+            .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(SKY_TABLE))
+            .unwrap_or(&self.fallback_sky_table);
         let air_light = self
             .air_light
             .and_then(|volume| ctx.registry.texture_binding(volume))
@@ -1302,6 +1337,8 @@ impl RenderPass for VolumetricFogPass {
             global_buf.clone(),
             local_buf.clone(),
             settings_buf.clone(),
+            sky_frame.clone(),
+            sky_table.clone(),
         ];
         if self.inject_bg_key.as_ref() != Some(&key)
             || self
@@ -1453,6 +1490,14 @@ impl RenderPass for VolumetricFogPass {
                 wgpu::BindGroupEntry {
                     binding: 25,
                     resource: cloud_shadow.1.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 29,
+                    resource: sky_frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 28,
+                    resource: sky_table.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 27,

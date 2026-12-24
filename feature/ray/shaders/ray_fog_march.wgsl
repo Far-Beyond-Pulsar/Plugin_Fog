@@ -1,6 +1,7 @@
 //!use helio_prelude
 //!use frame_media
 //!use light_list
+//!use frame_sky
 //!use shadow_atlas
 //!use shadow_lookup
 //!use shadow_visibility
@@ -143,6 +144,9 @@ struct Resolved {
     vol_light_count: array<u32, 64>,
     vol_lights: array<u32, 512>,
     volumes: array<u32, 64>,
+    // What the atmosphere leaves of each marched sun (rgb) at the eye: the march
+    // ends within its reach, over which the air's effect hardly changes.
+    sun_air: array<vec4<f32>, 2>,
 }
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
@@ -160,6 +164,8 @@ struct Resolved {
 @group(0) @binding(16) var<storage, read_write> stats: array<atomic<u32>>;
 // The level's global wind (one foliage wind row, zero without one).
 @group(0) @binding(17) var<storage, read> level_wind: array<Wind>;
+// The frame's sky (zeroed without an atmosphere): the air the suns' light crosses.
+@group(0) @binding(22) var<uniform> sky_frame: SkyFrame;
 
 // ── Resolve ──────────────────────────────────────────────────────────────────
 
@@ -172,6 +178,17 @@ fn cross_inverse_columns(a0: vec3<f32>, a1: vec3<f32>, a2: vec3<f32>) -> mat3x3<
     let det = dot(a0, c0);
     let s = select(0.0, 1.0 / det, abs(det) > 1e-20);
     return mat3x3<f32>(c0 * s, c1 * s, c2 * s);
+}
+
+// What the atmosphere leaves of the sun in `slot` at the eye, as surfaces take it
+// (the lights' `light_air`): 1 for a sun of another space and without an
+// atmosphere.
+fn sun_air_at_eye(slot: u32) -> vec4<f32> {
+    if slot == NONE { return vec4<f32>(1.0); }
+    let light = lights[slot];
+    if light_space(light) != 0u { return vec4<f32>(1.0); }
+    let toward = light_arrival(light, cameras[0].position_near.xyz).L;
+    return vec4<f32>(sky_transmittance_towards(sky_frame, vec3<f32>(0.0), toward), 1.0);
 }
 
 @compute @workgroup_size(64)
@@ -213,6 +230,8 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         resolved.sun_a = a;
         resolved.sun_b = b;
         resolved.lights_dropped = dropped;
+        resolved.sun_air[0] = sun_air_at_eye(a);
+        resolved.sun_air[1] = sun_air_at_eye(b);
     }
     if lid == 2u {
         pick_volumes();
@@ -603,7 +622,7 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
             if s >= resolved.sun_count { break; }
             let l = lights[sun_slot(s)];
             // A directional light's intensity is already what a surface takes (lux).
-            sun_cap += l.color_intensity.xyz * (l.color_intensity.w * cap_scale);
+            sun_cap += l.color_intensity.xyz * resolved.sun_air[s].rgb * (l.color_intensity.w * cap_scale);
         }
     }
     var best_h = 1e30;
@@ -670,7 +689,7 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
         if med.use_sun {
             for (var s = 0u; s < MAX_SUNS; s++) {
                 if s >= resolved.sun_count { break; }
-                add_light(lights[sun_slot(s)], p, weight, med.anisotropy, med.gain, true);
+                add_light(lights[sun_slot(s)], p, weight, med.anisotropy, med.gain * resolved.sun_air[s].rgb, true);
             }
         }
         for (var k = 0u; k < MAX_VOLUME_LIGHTS; k++) {

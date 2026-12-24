@@ -11,11 +11,11 @@ use helio_scene_join::{placement::GATE_HIDDEN, BufferKey, Placement, RowJoin, Ro
 const VOLUME_PLACEMENT: Placement =
     Placement::new("ray_fog_volumes", include_str!("../shaders/rows_ray_fog_volume.wgsl")).from_owner();
 
-/// `RayFogSourceRow`: the `RayFogRow` (16 words).
-pub const GLOBAL_SOURCE_ROW_BYTES: u64 = 16 * 4;
-/// `RayFogVolumeSourceRow`: local size vec4, then the `RayFogVolumeRow` (40 words) with
+/// `RayFogSourceRow`: the `RayFogRow`.
+pub const GLOBAL_SOURCE_ROW_BYTES: u64 = size_of::<crate::RayFogRow>() as u64;
+/// `RayFogVolumeSourceRow`: local size vec4, then the `RayFogVolumeRow` with
 /// its matrix and half extents left to the join.
-pub const VOLUME_SOURCE_ROW_BYTES: u64 = 44 * 4;
+pub const VOLUME_SOURCE_ROW_BYTES: u64 = 16 + size_of::<crate::RayFogVolumeRow>() as u64;
 /// The source word the global rows' `enabled` is, which gates placing it.
 const GLOBAL_ENABLED_WORD: u32 = 2;
 /// The volume source word of `enabled` (after the size vec4).
@@ -40,7 +40,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: RayFogRowSo
                 BufferKey::of(crate::RAY_FOG_GLOBAL),
                 sources.global,
                 GLOBAL_SOURCE_ROW_BYTES,
-                16,
+                (size_of::<crate::RayFogRow>() / 4) as u32,
                 GATE_HIDDEN,
             )
             .gated_on(GLOBAL_ENABLED_WORD)
@@ -50,7 +50,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: RayFogRowSo
                 BufferKey::of(crate::RAY_FOG_VOLUMES),
                 sources.volumes,
                 VOLUME_SOURCE_ROW_BYTES,
-                40,
+                (size_of::<crate::RayFogVolumeRow>() / 4) as u32,
                 GATE_HIDDEN,
             )
             .placed_by(VOLUME_PLACEMENT)
@@ -61,7 +61,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: RayFogRowSo
                 BufferKey::of(crate::RAY_FOG_WIND),
                 BufferKey::of(helio_foliage_api::WIND_SOURCES_BUFFER),
                 helio_foliage_api::WIND_SOURCE_ROW_BYTES,
-                12,
+                (size_of::<helio_foliage_api::FoliageWindRow>() / 4) as u32,
                 0,
             )
             .gated_on(helio_foliage_api::GLOBAL_WIND_MARK_WORD)

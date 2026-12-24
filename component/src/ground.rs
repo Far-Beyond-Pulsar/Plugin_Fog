@@ -42,6 +42,7 @@ pub fn haze_for_air(
     let extinction = extinction * density.max(0.0) * haze.max(0.0);
     Ok(Some(GlobalFogComponent {
         enabled: extinction > 0.0,
+        sky_lit_from: fog.sky_lit_from,
         medium: MediumProps {
             mode: FogMode::HeightBased,
             extinction,

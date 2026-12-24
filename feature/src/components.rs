@@ -33,7 +33,10 @@ pub struct GlobalFogRow {
     pub height_falloff: f32,
     pub height: f32,
     pub anisotropy: f32,
-    pub _pad: [f32; 2],
+    /// Metres from the camera beyond which the sky alone lights the medium, no
+    /// sun, lamp or shadow; 0: its lights at any distance.
+    pub sky_lit_from: f32,
+    pub _pad: f32,
     pub albedo: [f32; 3],
     pub _pad_albedo: f32,
     pub emission: [f32; 3],
@@ -73,7 +76,8 @@ impl Default for GlobalFogRow {
             height_falloff: 0.0,
             height: 0.0,
             anisotropy: 0.0,
-            _pad: [0.0; 2],
+            sky_lit_from: 0.0,
+            _pad: 0.0,
             albedo: [1.0; 3],
             _pad_albedo: 0.0,
             emission: [0.0; 3],
@@ -158,7 +162,11 @@ pub struct VolumetricFogSettingsRow {
     pub history_rejection: f32,
     pub light_samples: u32,
     pub history_epoch: u32,
-    pub _pad: [f32; 2],
+    /// 1: the fog takes none of the frame's air light (the light from all sides).
+    pub ambient_off: u32,
+    /// 1: the sun and lights scatter once, with no shadow of the fog on
+    /// itself; 0: the multiple-scattering estimate.
+    pub single_scattering: u32,
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit
@@ -184,7 +192,8 @@ impl Default for VolumetricFogSettingsRow {
             history_rejection: 0.8,
             light_samples: 0,
             history_epoch: 0,
-            _pad: [0.0; 2],
+            ambient_off: 0,
+            single_scattering: 0,
         }
     }
 }
