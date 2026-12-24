@@ -1,4 +1,5 @@
 //!use helio_prelude
+//!use frame_media
 //!use light_list
 //!use shadow_atlas
 //!use shadow_lookup
@@ -84,6 +85,8 @@ struct RayFogGlobals {
     full_slot: u32,
     // The stats counter of pixels whose result was not a number.
     nonfinite_slot: u32,
+    // 0, or what to draw in place of the fog (`debug_colour`).
+    debug_view: u32,
 }
 
 struct GlobalRow {
@@ -154,7 +157,6 @@ struct Resolved {
 @group(0) @binding(12) var noise_samp: sampler;
 @group(0) @binding(13) var out_scatter: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(14) var out_info: texture_storage_2d<rgba16float, write>;
-@group(0) @binding(15) var out_depth: texture_storage_2d<r32float, write>;
 @group(0) @binding(16) var<storage, read_write> stats: array<atomic<u32>>;
 // The level's global wind (one foliage wind row, zero without one).
 @group(0) @binding(17) var<storage, read> level_wind: array<Wind>;
@@ -739,6 +741,18 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
     }
 }
 
+// The debug views (`DEBUG_VIEWS`, in order).
+fn debug_colour(knee: f32, volumes: f32) -> vec3<f32> {
+    let taps = f32(taps_used) / f32(TAP_BUDGET);
+    let provided = light_reach_provided() > 0.5;
+    switch g.debug_view {
+        case 1u: { return select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), provided); }
+        case 2u: { return vec3<f32>(taps, 1.0 - taps, 0.0); }
+        case 3u: { return vec3<f32>(clamp(knee, 0.0, 1.0), 0.0, 0.0); }
+        default: { return vec3<f32>(volumes, volumes * 0.5, 0.0); }
+    }
+}
+
 fn march_pixel(px: vec2<u32>) {
     let uv = (vec2<f32>(px) + 0.5) / vec2<f32>(g.low_size);
     let full = vec2<u32>(min(uv * vec2<f32>(g.full_size), vec2<f32>(g.full_size) - 1.0));
@@ -751,7 +765,6 @@ fn march_pixel(px: vec2<u32>) {
     let dir = normalize(far_point.xyz - far_point.w * eye);
     pixel_origin = eye;
     pixel_dir = dir;
-    let view_depth = helio_view_depth(cameras[0].proj, raw_depth);
     var t_surface = 1e30;
     if !sky {
         let world = helio_world_from_depth(cameras[0].view_proj_inv, (vec2<f32>(full) + 0.5) / vec2<f32>(g.full_size), raw_depth);
@@ -842,15 +855,15 @@ fn march_pixel(px: vec2<u32>) {
     var mean_t = min(t_surface, 1e4);
     if acc_weight > 1e-12 { mean_t = acc_weighted_t / acc_weight; }
     if !all_finite(vec3<f32>(mean_t)) { mean_t = 0.0; }
-    textureStore(out_scatter, vec2<i32>(px), vec4<f32>(scatter, mean_t));
-    // info: taps used over the budget, the knee's share, the volumes here over the list, the provider.
-    textureStore(out_info, vec2<i32>(px), vec4<f32>(
-        f32(taps_used) / f32(TAP_BUDGET),
-        knee,
-        f32(volumes_here) / f32(MAX_PIXEL_VOLUMES),
-        light_reach_provided(),
-    ));
-    textureStore(out_depth, vec2<i32>(px), vec4<f32>(select(view_depth, 1e30, sky), 0.0, 0.0, 0.0));
+    // A layer of the frame's media that adds light and hides nothing.
+    var picture = vec4<f32>(scatter, 0.0);
+    if g.debug_view != 0u {
+        // In front of everything, and nothing shows through.
+        picture = vec4<f32>(debug_colour(knee, f32(volumes_here) / f32(MAX_PIXEL_VOLUMES)), 1.0);
+        mean_t = 0.0;
+    }
+    textureStore(out_scatter, vec2<i32>(px), picture);
+    textureStore(out_info, vec2<i32>(px), vec4<f32>(mean_t, min(t_surface, MEDIA_LAYER_FAR), 0.0, 0.0));
     atomicAdd(&wg_pixels, 1u);
     atomicAdd(&wg_taps, taps_used);
     atomicAdd(&wg_cut, taps_cut);

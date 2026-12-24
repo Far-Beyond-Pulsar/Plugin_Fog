@@ -64,7 +64,9 @@ Publish:
   legacy adapter; **do not gate compositing on them**. Native media work when
   legacy fog is disabled. Always composite `color * fog.a + fog.rgb`.
 
-The consumer owns placement before bloom/exposure/optics. This crate does not
+Helio's media composite (`helio-pass-media-composite`) is that consumer: it takes
+the grid through `helio_frame_api::media`, and hands transparency the grid with
+the frame's other media in it. The consumer owns placement before bloom/exposure/optics. This crate does not
 change PP shaders, central renderer code, or default graphs.
 
 Legacy PP camera fog is copied from `GpuPostProcessUniforms::FOG_BLOCK_OFFSET` when

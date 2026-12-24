@@ -197,7 +197,9 @@ impl Rig {
                 usage,
             })
         };
-        let rows = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let rows = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST;
         let projection = helio_core::depth::perspective(1.0, 16.0 / 9.0, 0.1);
         let data = GpuCameraUniforms::new(
             Mat4::IDENTITY,

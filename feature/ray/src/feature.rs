@@ -1,16 +1,19 @@
-//! Ray fog as a feature: one node at the frame's media slot, after the fog
-//! composite, present only while the setting is on. With it off the graph has no
-//! ray fog pass and the frame is what it was before the feature existed.
+//! Ray fog as a feature: one node at the frame's media slot, present only while
+//! the setting is on. It is a layer of the frame's media
+//! (`helio_frame_api::media`), which the media composite puts over the scene
+//! colour. With the setting off the graph has no ray fog pass.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
-use helio_frame_api::{color, FrameNode, Slot};
+use helio_frame_api::{media, FrameNode, Slot};
 
-use crate::{RayFogPass, RayFogSettings, RAY_FOGGED_HDR};
+use crate::{
+    RayFogPass, RayFogSettings, RAY_FOG_GLOBAL, RAY_FOG_LAYER, RAY_FOG_LAYER_INFO, RAY_FOG_VOLUMES,
+};
 
 /// Ray fog ([`crate`]).
 pub struct RayFogFeature;
 
-/// Where in the media slot ray fog sits: after the froxel fog's composite (10).
+/// Where in the media slot ray fog sits: after the froxel fog (0).
 pub const RAY_FOG_ORDER: i32 = 20;
 
 impl Feature for RayFogFeature {
@@ -49,23 +52,27 @@ impl Feature for RayFogFeature {
                     if !settings.enabled {
                         return Ok(());
                     }
-                    let input = color::current(build.env);
-                    let alias = color::alias(build.env);
                     let ray_queries = helio_feature_api::ray_queries_supported(build.env);
-                    let format = build.env.scene_format();
                     let mut pass = if settings.marches_with_rays(ray_queries) {
-                        RayFogPass::traced(build.env.device, build.env.queue, format, settings)
+                        RayFogPass::traced(build.env.device, build.env.queue, settings)
                     } else {
-                        RayFogPass::new(build.env.device, format, settings)
-                    }
-                    .with_color_input(input, alias);
+                        RayFogPass::new(build.env.device, settings)
+                    };
                     if settings.reads_maps(ray_queries) {
                         let demand = build.env.shared(helio_light_api::ShadowAtlasDemand::default);
                         pass = pass.with_media_reach(demand.media_reader());
                     }
                     build.graph.add_pass(Box::new(pass));
-                    color::advance_aliasing(build.env, RAY_FOGGED_HDR, input);
-                    Ok(())
+                    media::publish_layer(
+                        build.env,
+                        media::MediaLayer {
+                            colour: RAY_FOG_LAYER,
+                            info: RAY_FOG_LAYER_INFO,
+                            metres: 1.0,
+                            in_scene_colour: false,
+                            rows: &[RAY_FOG_GLOBAL, RAY_FOG_VOLUMES],
+                        },
+                    )
                 },
             )
             .in_slot(Slot::Media, RAY_FOG_ORDER),
