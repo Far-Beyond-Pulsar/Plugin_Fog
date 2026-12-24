@@ -94,6 +94,9 @@ struct FogGlobals {
 // frame zero when no clouds are published.
 @group(0) @binding(24) var               sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(25) var<uniform>      sun_transmittance_frame: SunTransmittanceFrame;
+// The light the air holds from all sides (the frame's `air_light`: the sky
+// and what the scene bounces), one dark cell when none is published.
+@group(0) @binding(27) var               air_light: texture_3d<f32>;
 /// Previous frame's scattering grid, for temporal reprojection.
 @group(0) @binding(7) var                scatter_history: texture_3d<f32>;
 @group(0) @binding(8) var                linear_samp:     sampler;
@@ -1071,8 +1074,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
             if overflow { index = light_index(li); } else { index = clusters[cluster].lights[li]; }
             radiance += inscatter_from_light(index, p, ray_dir, medium.anisotropy);
         }
-        // With no actual illumination, scattering is zero. Sky/indirect
-        // illumination needs an explicit radiance source, never a constant.
+        // What arrives from all sides, whatever the phase function.
+        radiance += air_light_at(air_light, linear_samp, uv, view_depth);
         scattering = radiance * medium.albedo * density;
     }
     scattering += medium.emissive;
