@@ -9,8 +9,10 @@
 //!    world media, geometric shadows, medium transmittance and rejected history.
 //! 4. **Integrate** — one thread per (x,y) column: marches z once, producing
 //!    accumulated in-scattering + transmittance.
-//! 5. **Composite** (owned by the PP pass) — one trilinear 3D fetch at the
-//!    pixel's depth.
+//!
+//! The grid is the frame's integrated medium (`helio_frame_api::media`): the
+//! frame's media composite puts it over the scene colour at each pixel's
+//! depth, with the detailed media (clouds, smoke, shafts) at theirs.
 //!
 //! # Why a grid
 //!
@@ -32,7 +34,8 @@
 //! Runs after current-frame shadows on the graphics encoder. Optional scene
 //! lights/shadow atlas illuminate pass-owned SceneDB world media (the global and
 //! local media rows: the fog is the fog plugin's, not the post-process
-//! settings'). Publishes `fog_accum` and `fog_parameters` for compositing.
+//! settings'). Publishes `fog_accum` and `fog_parameters` for compositing;
+//! while no row can hold a medium it does nothing and publishes nothing.
 //!
 //! # Owned resources
 //!
@@ -53,10 +56,6 @@ pub mod scene_rows;
 pub use feature::FogFeature;
 #[cfg(feature = "gpu")]
 pub use scene_rows::FogRowSources;
-#[cfg(feature = "gpu")]
-mod fog_composite;
-#[cfg(feature = "gpu")]
-pub use fog_composite::{FogCompositePass, FOGGED_HDR, FOGGED_HDR_FORMAT};
 
 /// The integrated medium and its parameters, published as the frame's
 /// participating media (`helio_frame_api::media`).
@@ -246,6 +245,18 @@ pub struct VolumetricFogPass {
     /// the scene has no fog, so avoid dispatching the full froxel grid in that
     /// common case.
     active: bool,
+    /// The media rows `cs_classify` reads; any non-zero row counts as a
+    /// possible medium.
+    global_media: helio_core::SceneBufferLiveness,
+    local_media: helio_core::SceneBufferLiveness,
+    /// No row can have held a medium this frame or last (the frame after a
+    /// medium goes is still integrated).
+    quiet: bool,
+    medium_last_frame: bool,
+    /// Asks the sun's cascades to reach this many metres while there is fog:
+    /// the froxels are lit in mid-air past the farthest surface, and a sample
+    /// outside its cascade reads as lit.
+    media_reach: Option<(helio_light_api::MediaReach, f32)>,
     timing_query: Option<wgpu::QuerySet>,
     classify_pipeline: helio_core::shader::DeferredCompute,
     resolve_pipeline: helio_core::shader::DeferredCompute,
@@ -393,6 +404,12 @@ impl VolumetricFogPass {
     }
 
     /// Its shafts are cut by the shadow maps the frame publishes.
+    /// Keeps the sun's cascades reaching `metres` while the fog can hold a medium.
+    pub fn with_media_reach(mut self, reader: helio_light_api::MediaReach, metres: f32) -> Self {
+        self.media_reach = Some((reader, metres));
+        self
+    }
+
     pub fn new(device: &wgpu::Device) -> Self {
         Self::build(device, None)
     }
@@ -826,6 +843,11 @@ impl VolumetricFogPass {
         Self {
             occluders,
             active: true,
+            global_media: Default::default(),
+            local_media: Default::default(),
+            quiet: false,
+            medium_last_frame: true,
+            media_reach: None,
             timing_query: None,
             classify_pipeline,
             resolve_pipeline,
@@ -1006,6 +1028,9 @@ impl RenderPass for VolumetricFogPass {
     }
 
     fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
+        if self.quiet {
+            return;
+        }
         // The graph's pool is 2D-only, so this texture is pass-owned and handed
         // over here rather than routed by name.
         let view: &'a wgpu::TextureView = unsafe { std::mem::transmute(&self.integrated_view) };
@@ -1041,7 +1066,35 @@ impl RenderPass for VolumetricFogPass {
         light_cut_warning(self.light_count.count)
     }
 
+    fn declare_frame_demands(
+        &mut self,
+        _ctx: &PrepareContext,
+        demands: &mut helio_core::FrameDemands,
+    ) {
+        if let Some((reader, metres)) = &self.media_reach {
+            reader.set(if self.quiet { 0.0 } else { *metres });
+        }
+        if !self.quiet && self.occluders.is_none() {
+            demands.demand(helio_light_api::SUN_SHADOW_MAPS);
+        }
+    }
+
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        let mut medium = false;
+        for (liveness, key) in [
+            (&mut self.global_media, GLOBAL_FOG_MEDIA.name()),
+            (&mut self.local_media, LOCAL_FOG_MEDIA.name()),
+        ] {
+            let rows = ctx.scene_buffers.get(helio_core::BufferKey::of(key));
+            liveness.update(ctx.device, ctx.queue, rows);
+            medium |= rows.is_some_and(|handle| liveness.maybe_live(handle));
+        }
+        self.quiet = !medium && !self.medium_last_frame;
+        self.medium_last_frame = medium;
+        if self.quiet {
+            self.history_valid = false;
+            return Ok(());
+        }
         self.frame = ctx.frame_num as u32;
         self.time += ctx.delta_time.max(0.0);
         let grid = froxel_dimensions(ctx.width, ctx.height, 1);
@@ -1144,6 +1197,9 @@ impl RenderPass for VolumetricFogPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        if self.quiet {
+            return Ok(());
+        }
         if !self.fallback_shadow_cleared {
             let mut cmds = ctx.graphics_cmds();
             let _clear = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1227,8 +1283,8 @@ impl RenderPass for VolumetricFogPass {
                 .map(|handle| &handle.buffer)
                 .unwrap_or(fallback)
         };
-        let global_buf = resolve_scene("global_fog_media", &self.fallback_global);
-        let local_buf = resolve_scene("local_fog_media", &self.fallback_local);
+        let global_buf = resolve_scene(GLOBAL_FOG_MEDIA.name(), &self.fallback_global);
+        let local_buf = resolve_scene(LOCAL_FOG_MEDIA.name(), &self.fallback_local);
         let settings_buf = resolve_scene("volumetric_fog_settings", &self.fallback_settings);
         let shadow_matrices = ctx
             .registry
@@ -1515,8 +1571,8 @@ impl RenderPass for VolumetricFogPass {
             cpass.dispatch_workgroups(1, 1, 1);
         }
         // Classification zeroes the published range (max_distance, byte 20)
-        // while the grid is neutral, so FogComposite and transparency pass
-        // the image through rather than sampling an identity grid per pixel.
+        // while the grid is neutral, so the media composite and transparency
+        // take it for no medium rather than sampling an identity grid.
         // Inject and integrate are dispatched with zero groups in that case,
         // so nothing below reads the zeroed range.
         cmds.copy_buffer_to_buffer(&self.indirect_buf, 36, &self.fog_uniform_buf, 20, 4);

@@ -38,7 +38,7 @@ fn the_shader_bounds_are_the_crates() {
 /// three-axis loops.
 #[test]
 fn every_loop_is_bounded_by_a_constant() {
-    for (label, source) in [("march", MARCH_SHADER), ("temporal", TEMPORAL_SHADER), ("composite", COMPOSITE_SHADER)] {
+    for (label, source) in [("march", MARCH_SHADER), ("temporal", TEMPORAL_SHADER)] {
         for line in source.lines().filter(|l| l.trim_start().starts_with("for (")) {
             let bound = line.split(';').nth(1).unwrap_or("");
             let constant = bound.split_whitespace().last().unwrap_or("");
@@ -258,7 +258,6 @@ fn the_shaders_validate() {
     validates(MARCH_SHADER, &RayFogPass::march_snippets());
     validates(TEMPORAL_SHADER, &[]);
     validates(NOISE_SHADER, &[]);
-    validates(COMPOSITE_SHADER, &[]);
 }
 
 #[test]

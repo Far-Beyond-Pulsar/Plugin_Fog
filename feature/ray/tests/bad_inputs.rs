@@ -15,7 +15,6 @@ mod air;
 
 const MARCH: &str = include_str!("../shaders/ray_fog_march.wgsl");
 const TEMPORAL: &str = include_str!("../shaders/ray_fog_temporal.wgsl");
-const COMPOSITE: &str = include_str!("../shaders/ray_fog_composite.wgsl");
 
 /// The march grid and the textures: one workgroup.
 const SIDE: u32 = 8;
@@ -191,7 +190,7 @@ impl Gpu {
 }
 
 struct March {
-    /// The march's scatter and mean distance.
+    /// The march's scatter.
     pixels: Vec<[f32; 4]>,
     /// Pixels it counted as not a number.
     nonfinite: u32,
@@ -284,7 +283,6 @@ fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
     let scatter = target(wgpu::TextureFormat::Rgba16Float);
     let scatter_view = scatter.create_view(&Default::default());
     let info = target(wgpu::TextureFormat::Rgba16Float).create_view(&Default::default());
-    let out_depth = target(wgpu::TextureFormat::R32Float).create_view(&Default::default());
     let compare = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
         compare: Some(wgpu::CompareFunction::LessEqual),
         ..Default::default()
@@ -312,7 +310,6 @@ fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
         (12, wgpu::BindingResource::Sampler(&filtering)),
         (13, view(&scatter_view)),
         (14, view(&info)),
-        (15, view(&out_depth)),
         (16, stats.as_entire_binding()),
         (17, wind.as_entire_binding()),
         (22, sky.as_entire_binding()),
@@ -470,7 +467,8 @@ fn a_very_bright_sun_is_bright_not_black_and_not_infinite() {
     assert_eq!(answer.nonfinite, 0);
 }
 
-/// The temporal step over `current` and `history`, with the history valid.
+/// The temporal step over `current` and `history`, with the history valid and
+/// the light 10 m away.
 fn temporal(gpu: &Gpu, current: &[[u16; 4]], history: &[[u16; 4]]) -> Vec<[f32; 4]> {
     let module =
         helio_core::shader::module_with(&gpu.device, "Ray Fog Temporal test", TEMPORAL, &[]);
@@ -493,6 +491,9 @@ fn temporal(gpu: &Gpu, current: &[[u16; 4]], history: &[[u16; 4]]) -> Vec<[f32; 
     let params = gpu.buffer(bytemuck::cast_slice(&params), wgpu::BufferUsages::UNIFORM);
     let current = gpu.halves(current).create_view(&Default::default());
     let history = gpu.halves(history).create_view(&Default::default());
+    let info = gpu
+        .halves(&vec![[to_half(10.0), 0, 0, 0]; PIXELS])
+        .create_view(&Default::default());
     let out = gpu.texture(
         [SIDE, SIDE, 1],
         wgpu::TextureFormat::Rgba16Float,
@@ -515,6 +516,7 @@ fn temporal(gpu: &Gpu, current: &[[u16; 4]], history: &[[u16; 4]]) -> Vec<[f32; 
             (3, view(&history)),
             (4, wgpu::BindingResource::Sampler(&sampler)),
             (5, view(&out_view)),
+            (6, view(&info)),
         ]
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }),
     });
@@ -534,11 +536,10 @@ fn a_non_finite_texel_never_enters_the_history() {
         eprintln!("skipping: no GPU adapter available");
         return;
     };
-    // Scatter 2 at a mean distance of 10 m.
-    let clean = [to_half(2.0), to_half(2.0), to_half(2.0), to_half(10.0)];
+    let clean = [to_half(2.0), to_half(2.0), to_half(2.0), 0];
     let mut broken = vec![clean; PIXELS];
     broken[9] = [HALF_NAN; 4];
-    broken[27] = [HALF_INF, to_half(2.0), to_half(2.0), to_half(10.0)];
+    broken[27] = [HALF_INF, to_half(2.0), to_half(2.0), 0];
     broken[44] = [to_half(2.0), to_half(2.0), to_half(2.0), HALF_NAN];
 
     // In the march's result, over a clean history.
@@ -553,119 +554,5 @@ fn a_non_finite_texel_never_enters_the_history() {
         let out = temporal(&gpu, &vec![clean; PIXELS], &history);
         assert!(finite(&out), "{out:?}");
         assert!(out.iter().all(|p| (p[0] - 2.0).abs() < 1e-2), "{out:?}");
-    }
-}
-
-/// The composite's output for a march result of `scatter` everywhere over a
-/// grey scene and the sky.
-fn composite(gpu: &Gpu, scatter: [u16; 4]) -> Vec<[f32; 4]> {
-    let module =
-        helio_core::shader::module_with(&gpu.device, "Ray Fog Composite test", COMPOSITE, &[]);
-    let format = wgpu::TextureFormat::Rgba16Float;
-    let pipeline = gpu
-        .device
-        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None,
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("vs_fullscreen"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs_composite"),
-                compilation_options: Default::default(),
-                targets: &[Some(format.into())],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-    // `CompositeParams`: the grid, the image (no debug view), the gain.
-    let params = [SIDE, SIDE, 0, 8.0_f32.to_bits()];
-    let cameras = gpu.buffer(
-        bytemuck::cast_slice(&cameras()),
-        wgpu::BufferUsages::STORAGE,
-    );
-    let params = gpu.buffer(bytemuck::cast_slice(&params), wgpu::BufferUsages::UNIFORM);
-    let grey = [to_half(0.5), to_half(0.5), to_half(0.5), to_half(1.0)];
-    let scene = gpu
-        .halves(&vec![grey; PIXELS])
-        .create_view(&Default::default());
-    let scattered = gpu
-        .halves(&vec![scatter; PIXELS])
-        .create_view(&Default::default());
-    // The march's info and surface depth (read by `.r`).
-    let zero = gpu
-        .halves(&vec![[0; 4]; PIXELS])
-        .create_view(&Default::default());
-    let depth = gpu
-        .texture(
-            [SIDE, SIDE, 1],
-            wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::TEXTURE_BINDING,
-        )
-        .create_view(&Default::default());
-    let view = wgpu::BindingResource::TextureView;
-    let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            (0, cameras.as_entire_binding()),
-            (1, params.as_entire_binding()),
-            (2, view(&scene)),
-            (3, view(&depth)),
-            (4, view(&scattered)),
-            (5, view(&zero)),
-            (6, view(&zero)),
-        ]
-        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }),
-    });
-    let out = gpu.texture(
-        [SIDE, SIDE, 1],
-        format,
-        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-    );
-    let out_view = out.create_view(&Default::default());
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &out_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.draw(0..3, 0..1);
-    }
-    gpu.finish(encoder, &out, None).0
-}
-
-#[test]
-fn the_composite_keeps_the_scene_under_a_broken_scatter() {
-    let Some(gpu) = Gpu::new() else {
-        eprintln!("skipping: no GPU adapter available");
-        return;
-    };
-    let added = composite(&gpu, [to_half(1.0), to_half(1.0), to_half(1.0), 0]);
-    assert!(added.iter().all(|p| p[..3] == [1.5; 3]), "{:?}", added[0]);
-    for broken in [[HALF_NAN; 4], [HALF_INF; 4]] {
-        let out = composite(&gpu, broken);
-        assert!(out.iter().all(|p| p[..3] == [0.5; 3]), "{:?}", out[0]);
     }
 }
