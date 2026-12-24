@@ -92,7 +92,7 @@ struct FogGlobals {
 @group(0) @binding(23) var<uniform>      sun_occlusion_frame: SunOcclusionFrame;
 @group(0) @binding(26) var<storage, read> sun_occlusion_pages: array<u32>;
 // The sun's transmittance through the media above (the frame's
-// `sun_transmittance`: the clouds' shadow), its
+// `sun_transmittance`: the shadow of clouds and smoke), its
 // frame zero when no clouds are published.
 @group(0) @binding(24) var               sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(25) var<uniform>      sun_transmittance_frame: SunTransmittanceFrame;
@@ -749,7 +749,8 @@ fn shaft_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
         let from_camera = p0 - cameras[0].position_near.xyz;
         // A froxel's footprint: a tenth of its distance (fog's shafts are
         // soft; coarse levels are resident around the eye).
-        lit *= sun_occlusion_point(from_camera, 0.1 * length(from_camera)) * sun_transmittance_at(from_camera);
+        lit *= sun_occlusion_point(from_camera, 0.1 * length(from_camera))
+            * sun_transmittance_towards(normalize(-lights[light_idx].direction_outer.xyz), from_camera);
     }
     return lit;
 }
