@@ -114,6 +114,7 @@ pub struct VolumetricFogSettingsComponent {
     pub history_epoch: u32,
     #[gpu]
     pub ambient_off: u32,
+    #[gpu]
     pub single_scattering: u32,
 }
 
