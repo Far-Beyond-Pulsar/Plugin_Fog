@@ -10,6 +10,9 @@ use helio_light_api::{GpuLight, LightType};
 use helio_pass_ray_fog::{RayFogPass, RayFogRow};
 use wgpu::util::DeviceExt;
 
+#[path = "../../tests/support/air.rs"]
+mod air;
+
 const MARCH: &str = include_str!("../shaders/ray_fog_march.wgsl");
 const TEMPORAL: &str = include_str!("../shaders/ray_fog_temporal.wgsl");
 
@@ -197,6 +200,12 @@ struct March {
 /// The resolve and the march of one sun over a global row, against the sky and
 /// with no shadow atlas (everything lit).
 fn march(gpu: &Gpu, sun: GpuLight, row: RayFogRow) -> March {
+    let no_sky = [0; helio_frame_api::lighting::sky::SKY_FRAME_BYTES as usize];
+    march_under(gpu, sun, row, &no_sky)
+}
+
+/// [`march`] under the frame's sky `sky` (`SkyFrame`).
+fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
     let module = helio_core::shader::module_with(
         &gpu.device,
         "Ray Fog bad inputs",
@@ -232,9 +241,10 @@ fn march(gpu: &Gpu, sun: GpuLight, row: RayFogRow) -> March {
     let matrices = gpu.buffer(&[0; 96], storage);
     let global_rows = gpu.buffer(bytemuck::bytes_of(&row), storage);
     let volume_rows = gpu.buffer(&[0; 160], storage);
-    let resolved = gpu.buffer(&vec![0; (8 + 64 + 512 + 64) * 4], storage);
+    let resolved = gpu.buffer(&vec![0; (8 + 64 + 512 + 64 + 8) * 4], storage);
     let stats = gpu.buffer(&[0; 64], storage);
     let wind = gpu.buffer(&[0; 48], storage);
+    let sky = gpu.buffer(sky, wgpu::BufferUsages::UNIFORM);
 
     let binding = wgpu::TextureUsages::TEXTURE_BINDING;
     // A 1x1 atlas reads as lit; a zeroed depth is the sky (reversed Z).
@@ -304,6 +314,7 @@ fn march(gpu: &Gpu, sun: GpuLight, row: RayFogRow) -> March {
         (14, view(&info)),
         (16, stats.as_entire_binding()),
         (17, wind.as_entire_binding()),
+        (22, sky.as_entire_binding()),
     ];
     // The pipelines' own layouts hold only what each entry point uses.
     let group = |pipeline: &wgpu::ComputePipeline, used: &[u32]| {
@@ -320,7 +331,7 @@ fn march(gpu: &Gpu, sun: GpuLight, row: RayFogRow) -> March {
                 .collect::<Vec<_>>(),
         })
     };
-    let resolve_group = group(&resolve, &[0, 1, 2, 8, 9, 10, 16]);
+    let resolve_group = group(&resolve, &[0, 1, 2, 8, 9, 10, 16, 22]);
     let march_group = group(&march, &(0..22).collect::<Vec<_>>());
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     for (pipeline, group) in [(&resolve, &resolve_group), (&march, &march_group)] {
@@ -402,6 +413,37 @@ fn a_broken_light_or_row_adds_nothing_and_is_counted() {
             answer.pixels[0]
         );
         assert_eq!(answer.nonfinite, PIXELS as u32, "{what}");
+    }
+}
+
+/// The sun's shafts have the colour the air leaves of the sun, as the ground
+/// has, and the same share of their cap.
+#[test]
+fn the_sun_crosses_the_frames_atmosphere() {
+    let Some(gpu) = Gpu::new() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    // The sun stands straight up, over the thinnest air there is.
+    let bare = march(&gpu, sun([1.0; 3], 100.0), RayFogRow::default());
+    let sky = air::frame();
+    let under = march_under(
+        &gpu,
+        sun([1.0; 3], 100.0),
+        RayFogRow::default(),
+        bytemuck::cast_slice(&sky),
+    );
+    let left = air::transmittance(1.0);
+    assert!(left[0] / left[2] > 1.2, "{left:?}");
+    for (with, without) in under.pixels.iter().zip(&bare.pixels) {
+        for c in 0..3 {
+            let share = with[c] / without[c];
+            assert!(
+                (share / left[c] - 1.0).abs() < 0.01,
+                "channel {c}: {share} of the sun, the air leaves {}",
+                left[c]
+            );
+        }
     }
 }
 

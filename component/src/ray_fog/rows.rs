@@ -202,6 +202,14 @@ pub fn derivation(
     ))
 }
 
+// The join reads rows of these sizes.
+const _: () = assert!(
+    size_of::<RayFogSourceRow>() as u64 == helio_pass_ray_fog::scene_rows::GLOBAL_SOURCE_ROW_BYTES
+);
+const _: () = assert!(
+    size_of::<RayFogVolumeSourceRow>() as u64 == helio_pass_ray_fog::scene_rows::VOLUME_SOURCE_ROW_BYTES
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
