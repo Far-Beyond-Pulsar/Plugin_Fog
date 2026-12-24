@@ -29,8 +29,12 @@ pub struct GlobalFogComponent {
     pub height: f32,
     #[gpu]
     pub anisotropy: f32,
+    /// Metres from the camera beyond which the sky alone lights the medium, no
+    /// sun, lamp or shadow; 0: its lights at any distance.
     #[gpu]
-    pub _pad: [f32; 2],
+    pub sky_lit_from: f32,
+    #[gpu]
+    pub _pad: f32,
     #[gpu]
     pub albedo: [f32; 3],
     #[gpu]
@@ -47,7 +51,7 @@ pub struct GlobalFogComponent {
     pub planet: [f32; 4],
 }
 
-same_layout!(GlobalFogComponent, crate::GlobalFogRow, crate::GLOBAL_FOG_MEDIA, "global_fog_media"; enabled, mode, extinction, height_falloff, height, anisotropy, _pad, albedo, _pad_albedo, emission, _pad_emission, planet);
+same_layout!(GlobalFogComponent, crate::GlobalFogRow, crate::GLOBAL_FOG_MEDIA, "global_fog_media"; enabled, mode, extinction, height_falloff, height, anisotropy, sky_lit_from, _pad, albedo, _pad_albedo, emission, _pad_emission, planet);
 
 /// Axis-aligned volume, its bounds in the frame's space (relative to
 /// `Renderer::world_origin`, as every position in a pass row). `medium` and `medium_planet` store raw bytes in
@@ -109,10 +113,12 @@ pub struct VolumetricFogSettingsComponent {
     #[gpu]
     pub history_epoch: u32,
     #[gpu]
-    pub _pad: [f32; 2],
+    pub ambient_off: u32,
+    #[gpu]
+    pub single_scattering: u32,
 }
 
-same_layout!(VolumetricFogSettingsComponent, crate::VolumetricFogSettingsRow, crate::VOLUMETRIC_FOG_SETTINGS, "volumetric_fog_settings"; active, view_id, quality, enabled, max_distance, light_max_distance, temporal_blend, history_rejection, light_samples, history_epoch, _pad);
+same_layout!(VolumetricFogSettingsComponent, crate::VolumetricFogSettingsRow, crate::VOLUMETRIC_FOG_SETTINGS, "volumetric_fog_settings"; active, view_id, quality, enabled, max_distance, light_max_distance, temporal_blend, history_rejection, light_samples, history_epoch, ambient_off, single_scattering);
 
 impl Default for GlobalFogComponent {
     fn default() -> Self {

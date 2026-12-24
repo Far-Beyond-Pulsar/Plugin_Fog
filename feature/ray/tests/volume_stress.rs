@@ -12,7 +12,7 @@ use wgpu::util::DeviceExt;
 const MARCH: &str = include_str!("../shaders/ray_fog_march.wgsl");
 /// Words of the shader's `Resolved` before the volume list.
 const LIST_AT: usize = 8 + 64 + 512;
-const RESOLVED_WORDS: usize = LIST_AT + 64;
+const RESOLVED_WORDS: usize = LIST_AT + 64 + 8;
 
 struct Resolve {
     device: wgpu::Device,
@@ -79,7 +79,11 @@ impl Resolve {
         let volume_rows = self.buffer(bytemuck::cast_slice(rows), storage);
         let resolved = self.buffer(&vec![0; RESOLVED_WORDS * 4], storage);
         let stats = self.buffer(&[0; 16], storage);
-        let bound: [(u32, &wgpu::Buffer); 7] = [
+        let sky = self.buffer(
+            &[0; helio_frame_api::lighting::sky::SKY_FRAME_BYTES as usize],
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let bound: [(u32, &wgpu::Buffer); 8] = [
             (0, &camera),
             (1, &globals),
             (2, &lights),
@@ -87,6 +91,7 @@ impl Resolve {
             (9, &volume_rows),
             (10, &resolved),
             (16, &stats),
+            (22, &sky),
         ];
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,

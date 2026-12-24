@@ -1,6 +1,8 @@
 //!use helio_prelude
 //!use sun_occlusion
 //!use sun_transmittance
+//!use frame_sky
+//!use sky_table
 //!use light_list
 // Read after fog_medium.wgsl (the medium itself, and `FogGlobals`).
 //
@@ -42,6 +44,11 @@
 // frame zero when no clouds are published.
 @group(0) @binding(24) var               sun_transmittance_map: texture_2d<f32>;
 @group(0) @binding(25) var<uniform>      sun_transmittance_frame: SunTransmittanceFrame;
+// The frame's sky, for the air the sun's light crosses on its way to the
+// medium (`sun_air`); zeroed when the frame has no atmosphere.
+@group(0) @binding(29) var<uniform>      sky_frame: SkyFrame;
+/// The sky's irradiance anywhere in the air (`sky_table_eval`).
+@group(0) @binding(28) var<uniform>      sky_table: array<vec4<f32>, SKY_TABLE_VEC4S>;
 // The light the air holds from all sides (the frame's `air_light`: the sky
 // and what the scene bounces), one dark cell when none is published.
 @group(0) @binding(27) var               air_light: texture_3d<f32>;
@@ -54,7 +61,7 @@
 struct RenderSettings {
     occupied: u32, view_id: u32, quality: u32, enabled: u32,
     max_distance: f32, light_max_distance: f32, temporal_blend: f32, history_rejection: f32,
-    light_samples: u32, history_epoch: u32, _pad: vec2<u32>,
+    light_samples: u32, history_epoch: u32, ambient_off: u32, single_scattering: u32,
 }
 struct ActiveMedia {
     _reserved_header: u32,
@@ -75,7 +82,9 @@ struct ActiveMedia {
     epoch: u32,
     previous_light_hash: u32,
     last_active: u32,
-    _reserved: array<u32, 12>,
+    ambient_off: u32,
+    single_scattering: u32,
+    _reserved: array<u32, 10>,
     globals: array<u32, 64>,
     locals: array<u32, 64>,
     // Every active light row, in row order; the buffer holds one slot per
@@ -152,6 +161,8 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
     media_list.history_rejection = 0.8;
     media_list.light_max_distance = range;
     media_list.light_samples = 16u;
+    media_list.ambient_off = 0u;
+    media_list.single_scattering = 0u;
     if selected != 0xffffffffu {
         let s = render_settings[selected];
         quality = min(s.quality, 1u);
@@ -162,6 +173,8 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         media_list.history_rejection = finite_clamp(s.history_rejection, 0.01, 1.0);
         media_list.light_max_distance = finite_clamp(s.light_max_distance, 0.1, 100000.0);
         media_list.light_samples = select(clamp(s.light_samples, 8u, 32u), select(16u, 24u, quality == 1u), s.light_samples == 0u);
+        media_list.ambient_off = s.ambient_off;
+        media_list.single_scattering = s.single_scattering;
     }
     // Grow (never shrink) the range to the farthest bounded medium, in coarse
     // geometric steps so it does not change every frame as the camera moves:
@@ -218,7 +231,7 @@ fn light_hash_of(i: u32, light: GpuLight) -> u32 {
 fn medium_hash_of(seed: u32, m: WorldMedium) -> u32 {
     var h = hash_word(hash_word(seed, m.enabled), m.mode);
     h = hash_vector(h, vec4<f32>(m.extinction, m.height_falloff, m.height, m.anisotropy));
-    h = hash_vector(h, vec4<f32>(m.albedo, 0.0));
+    h = hash_vector(h, vec4<f32>(m.albedo, m.sky_lit_from));
     h = hash_vector(h, m.planet);
     return hash_vector(h, vec4<f32>(m.emission, 0.0));
 }
@@ -404,6 +417,17 @@ struct FogMedium {
     scattering_weight: f32,
     /// Extinction-weighted share (0..1) of this sample that is animated smoke.
     smoke: f32,
+    /// The part of the scattering coefficient (albedo * extinction) the sky
+    /// alone lights (`WorldMedium::sky_lit_from`).
+    sky_lit: vec3<f32>,
+}
+
+/// The share of the froxel's ray segment farther than `metres` from the
+/// camera (0 for `metres` 0): the change from one light to the other is as
+/// wide as the froxel it falls in, with no step between cells.
+fn share_beyond(metres: f32) -> f32 {
+    if metres <= 0.0 || sample_t1 <= sample_t0 { return 0.0; }
+    return clamp((sample_t1 - metres) / (sample_t1 - sample_t0), 0.0, 1.0);
 }
 
 fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) -> FogMedium {
@@ -416,6 +440,7 @@ fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) 
     result.extinction += d;
     if m.mode == 2u { result.smoke += d; }
     result.albedo += scattering;
+    result.sky_lit += scattering * share_beyond(m.sky_lit_from);
     result.emissive += max(m.emission, vec3<f32>(0)) * profile;
     // Scattering-weighted phase, not absorption-weighted phase.
     let weight = dot(scattering, vec3<f32>(1.0 / 3.0));
@@ -503,11 +528,9 @@ fn pixel_ray(ndc: vec2<f32>) -> vec3<f32> {
     return normalize(p_far.xyz - p_far.w * cameras[0].position_near.xyz);
 }
 
-/// World position at the centre of a froxel, given normalized grid coords.
-///
-/// `slice_norm` maps through the frame's media mapping, so this is
-/// the exact inverse of what the composite does to find a slice from a depth.
-fn froxel_world_pos(uv: vec2<f32>, slice_norm: f32) -> vec3<f32> {
+/// The view ray through grid coordinates `uv` (`xyz`), and the cosine of its
+/// angle to the camera's forward (`w`): what every point of the column shares.
+fn froxel_ray(uv: vec2<f32>) -> vec4<f32> {
     // The grid is anchored to the UNJITTERED frustum. With TSR the camera
     // matrices carry a sub-pixel jitter that changes every frame; a grid that
     // moves with it is resampled at the jitter delta each frame, and steep
@@ -518,14 +541,24 @@ fn froxel_world_pos(uv: vec2<f32>, slice_norm: f32) -> vec3<f32> {
 
     let dir = pixel_ray(ndc);
 
-    let view_depth = media_view_depth_from_slice(slice_norm, fog.fog_max_distance);
-
     // Slices are planes of constant *view depth*, not spheres of constant radius,
     // so the radial distance along this ray is view_depth / cos(angle to forward).
     // Skipping this bows the grid toward the camera at the screen edges.
     let fwd = normalize(cameras[0].forward_far.xyz);
-    let cos_a = max(dot(dir, fwd), 1e-4);
-    return cameras[0].position_near.xyz + dir * (view_depth / cos_a);
+    return vec4<f32>(dir, max(dot(dir, fwd), 1e-4));
+}
+
+/// World position on a column's ray (`froxel_ray`) at a view depth.
+fn froxel_ray_at(ray: vec4<f32>, view_depth: f32) -> vec3<f32> {
+    return cameras[0].position_near.xyz + ray.xyz * (view_depth / ray.w);
+}
+
+/// World position at normalized grid coords.
+///
+/// `slice_norm` maps through the frame's media mapping, so this is
+/// the exact inverse of what the composite does to find a slice from a depth.
+fn froxel_world_pos(uv: vec2<f32>, slice_norm: f32) -> vec3<f32> {
+    return froxel_ray_at(froxel_ray(uv), media_view_depth_from_slice(slice_norm, fog.fog_max_distance));
 }
 
 // ── Shadowing ───────────────────────────────────────────────────────────────
@@ -545,6 +578,15 @@ fn shaft_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
             * sun_transmittance_towards(normalize(-lights[light_idx].direction_outer.xyz), from_camera);
     }
     return lit;
+}
+
+/// What the atmosphere leaves of a directional light on its way to `p`, by
+/// channel: what surfaces take (`light_air` in the lights' `light_incidence`),
+/// so a medium and the ground under it are lit by one sun. 1 for the other
+/// lights, for a sun of another space (`light_space`) and without an atmosphere.
+fn sun_air(light: GpuLight, p: vec3<f32>, to_light: vec3<f32>) -> vec3<f32> {
+    if light.light_type != LIGHT_DIRECTIONAL || light_space(light) != 0u { return vec3<f32>(1.0); }
+    return sky_transmittance_towards(sky_frame, (p - cameras[0].position_near.xyz) * 0.001, to_light);
 }
 
 /// Where the light toward `light` is looked up for a sample at `p0`: slid
@@ -717,15 +759,22 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
     // cos = 1 looking straight at the light, so g > 0 peaks into the sun.
     let cos_theta = dot(view_dir, to_light);
     let g = clamp(anisotropy, -0.95, 0.95);
+    let single = media_list.single_scattering != 0u;
     // ABI adapter: decay was unused; it now controls geometric fog-shadow
     // strength. FogMedium absorption remains physical even with geometry opt-out.
     let shadow_strength = finite_clamp(light.god_rays_decay, 0.0, 1.0);
     var vis = vec3<f32>(1.0);
     if shadow_strength > 0.0 && atten > 0.0 { vis = mix(vec3<f32>(1.0), shaft_visibility_averaged(light_idx, p), shadow_strength); }
     if all(vis <= vec3<f32>(0.0)) || atten <= 0.0 { return vec3<f32>(0); }
-    let scatter = multiple_scattering(medium_transmittance(eval_pos, to_light, shadow_distance), cos_theta, g);
+    // Single scattering: the plain phase, and no shadow of the medium on itself.
+    var scatter: f32;
+    if single {
+        scatter = helio_hg_phase(cos_theta, g);
+    } else {
+        scatter = multiple_scattering(medium_transmittance(eval_pos, to_light, shadow_distance), cos_theta, g);
+    }
 
-    let radiance = light.color_intensity.rgb * light.color_intensity.w;
+    let radiance = light.color_intensity.rgb * light.color_intensity.w * sun_air(light, p, to_light);
     return radiance * atten * scatter * vis
         * light.god_rays_weight * light.god_rays_exposure * light.god_rays_density;
 }
@@ -788,19 +837,21 @@ fn temporal_blend(current: vec4<f32>, history: vec4<f32>, blend: f32, rejection:
 /// becomes a staircase as wide as a froxel; averaging gives partial coverage at
 /// the boundary (a ramp) while staying fully deterministic frame to frame.
 /// Sums are of extensive quantities (scattering, emission, weighted phase), so
-/// the result is the true volume average, not an average of ratios.
-fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, centre: vec3<f32>, view_depth: f32) -> FogMedium {
+/// the result is the true volume average, not an average of ratios. `rays`:
+/// the froxel's quarter points across the screen (`froxel_ray`).
+fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, rays: array<vec4<f32>, 4>, view_depth: f32) -> FogMedium {
+    var quarter_rays = rays;
+    let near_depth = media_view_depth_from_slice((f32(gid.z) + 0.25) / f32(dims.z), fog.fog_max_distance);
+    let far_depth = media_view_depth_from_slice((f32(gid.z) + 0.75) / f32(dims.z), fog.fog_max_distance);
     var extinction = 0.0;
     var scattering = vec3<f32>(0.0);
     var emissive = vec3<f32>(0.0);
     var phase_weight = 0.0;
     var anisotropy = 0.0;
     var smoke = 0.0;
+    var sky_lit = vec3<f32>(0.0);
     for (var k = 0u; k < 8u; k++) {
-        let sub = vec3<f32>(select(0.25, 0.75, (k & 1u) != 0u), select(0.25, 0.75, (k & 2u) != 0u),
-            select(0.25, 0.75, (k & 4u) != 0u));
-        let q = froxel_world_pos((vec2<f32>(gid.xy) + sub.xy) / vec2<f32>(dims.xy),
-            (f32(gid.z) + sub.z) / f32(dims.z));
+        let q = froxel_ray_at(quarter_rays[k & 3u], select(near_depth, far_depth, (k & 4u) != 0u));
         let m = fog_medium_at(q, view_depth);
         extinction += m.extinction;
         scattering += m.albedo * m.extinction;
@@ -808,6 +859,7 @@ fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, centre: vec3<f32>, view_dept
         anisotropy += m.anisotropy * m.scattering_weight;
         phase_weight += m.scattering_weight;
         smoke += m.smoke * m.extinction;
+        sky_lit += m.sky_lit;
     }
     var result: FogMedium;
     result.extinction = extinction * 0.125;
@@ -816,9 +868,30 @@ fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, centre: vec3<f32>, view_dept
         result.smoke = clamp(smoke / extinction, 0.0, 1.0);
     }
     result.emissive = emissive * 0.125;
+    result.sky_lit = sky_lit * 0.125;
     result.scattering_weight = phase_weight * 0.125;
     if phase_weight > 0.0 { result.anisotropy = anisotropy / phase_weight; }
     return result;
+}
+
+/// The sky's light a medium of phase `g` scatters toward the camera at `p`
+/// along `ray_dir`, per unit of scattering: the sky table's L2 sky under the
+/// Henyey-Greenstein lobe, whose band l is g^l. The table holds irradiance / pi
+/// (bands times 1, 2/3 and 1/4): its mean over three axes is band 0, half its
+/// difference along the ray band 1, what is left of its mean there band 2. The
+/// sky is the open one: neither what stands round `p` nor the medium itself
+/// darkens it.
+fn sky_inscatter(p: vec3<f32>, ray_dir: vec3<f32>, g: f32) -> vec3<f32> {
+    let from_camera = (p - cameras[0].position_near.xyz) * 0.001;
+    let side = normalize(cross(ray_dir, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(ray_dir.y) > 0.9)));
+    let above = cross(side, ray_dir);
+    let ahead = sky_table_eval(from_camera, ray_dir);
+    let behind = sky_table_eval(from_camera, -ray_dir);
+    let along = 0.5 * (ahead + behind);
+    let mean = (2.0 * along
+        + sky_table_eval(from_camera, side) + sky_table_eval(from_camera, -side)
+        + sky_table_eval(from_camera, above) + sky_table_eval(from_camera, -above)) / 6.0;
+    return max(mean + 0.75 * g * (ahead - behind) + 4.0 * g * g * (along - mean), vec3<f32>(0.0));
 }
 
 @compute @workgroup_size(8, 8, 1)
@@ -844,26 +917,35 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy);
     let slice_norm = (f32(gid.z) + 0.5) / f32(dims.z);
 
-    let p = froxel_world_pos(uv, slice_norm);
+    let view_depth = media_view_depth_from_slice(slice_norm, fog.fog_max_distance);
+    let p = froxel_ray_at(froxel_ray(uv), view_depth);
     let ray_dir = normalize(p - cameras[0].position_near.xyz);
 
+    // The quarter points across the screen: the shadow taps' rays and the medium's.
+    var rays: array<vec4<f32>, 4>;
     for (var k = 0u; k < SHAFT_TAPS; k++) {
         let sub = vec2<f32>(select(0.25, 0.75, (k & 1u) != 0u), select(0.25, 0.75, (k & 2u) != 0u));
+        rays[k] = froxel_ray((vec2<f32>(gid.xy) + sub) / vec2<f32>(dims.xy));
         let dz = 0.125 + 0.25 * f32(k);
-        sample_taps[k] = froxel_world_pos((vec2<f32>(gid.xy) + sub) / vec2<f32>(dims.xy),
-            (f32(gid.z) + dz) / f32(dims.z));
+        sample_taps[k] = froxel_ray_at(rays[k],
+            media_view_depth_from_slice((f32(gid.z) + dz) / f32(dims.z), fog.fog_max_distance));
     }
 
-    let view_depth = media_view_depth_from_slice(slice_norm, fog.fog_max_distance);
-    let medium = medium_averaged(gid, dims, p, view_depth);
     // This froxel's ray segment (radial = view depth / cos) and half-width.
     let radial_scale = distance(p, cameras[0].position_near.xyz) / max(view_depth, 1e-6);
     sample_t0 = media_view_depth_from_slice(f32(gid.z) / f32(dims.z), fog.fog_max_distance) * radial_scale;
     sample_t1 = media_view_depth_from_slice(f32(gid.z + 1u) / f32(dims.z), fog.fog_max_distance) * radial_scale;
-    sample_lateral = 0.5 * distance(froxel_world_pos(uv + vec2<f32>(1.0 / f32(dims.x), 0.0), slice_norm), p);
-    sample_center_dir = normalize(froxel_world_pos((vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy), slice_norm)
-        - cameras[0].position_near.xyz);
+    sample_lateral = 0.5 * distance(froxel_ray_at(froxel_ray(uv + vec2<f32>(1.0 / f32(dims.x), 0.0)), view_depth), p);
+    sample_center_dir = ray_dir;
+    // After the segment: a medium lit by the sky from some distance reads it.
+    let medium = medium_averaged(gid, dims, rays, view_depth);
     let density = medium.extinction;
+    // Nothing here scatters, absorbs or glows: no light to look for, and no
+    // history stands without a medium (`temporal_result`).
+    if density <= 0.0 && all(medium.emissive <= vec3<f32>(0.0)) {
+        textureStore(scatter_out, coord, vec4<f32>(0.0));
+        return;
+    }
 
     var history = vec4<f32>(0.0, 0.0, 0.0, -1.0);
     if fog_globals.history_valid != 0u && media_list.history_compatible != 0u {
@@ -891,7 +973,12 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     // each pixel's surface depth; coarse depth rejection leaks at silhouettes.
 
     var scattering = vec3<f32>(0.0);
-    if density > 0.0 {
+    // What the sky alone lights; without an atmosphere there is none to do so.
+    let sky_lit = select(vec3<f32>(0.0), medium.sky_lit, sky_frame.planet.w >= 0.5);
+    let scatters = medium.albedo * density;
+    // Rounding leaves a trace of `scatters` where the sky lights all of it.
+    let by_lights = max(scatters - sky_lit, vec3<f32>(0.0));
+    if any(by_lights > scatters * 1e-4) {
         var radiance = vec3<f32>(0.0);
         let cluster = cluster_index(gid / vec3<u32>(8, 8, 4));
         let count = clusters[cluster].count;
@@ -903,8 +990,13 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
             radiance += inscatter_from_light(index, p, ray_dir, medium.anisotropy);
         }
         // What arrives from all sides, whatever the phase function.
-        radiance += air_light_at(air_light, linear_samp, uv, view_depth);
-        scattering = radiance * medium.albedo * density;
+        if media_list.ambient_off == 0u {
+            radiance += air_light_at(air_light, linear_samp, uv, view_depth);
+        }
+        scattering = radiance * by_lights;
+    }
+    if any(sky_lit > vec3<f32>(0.0)) {
+        scattering += sky_inscatter(p, ray_dir, clamp(medium.anisotropy, -0.95, 0.95)) * sky_lit;
     }
     scattering += medium.emissive;
 

@@ -55,7 +55,9 @@ struct FogGlobals {
 
 struct WorldMedium {
     enabled: u32, mode: u32, extinction: f32, height_falloff: f32,
-    height: f32, anisotropy: f32, _pad: vec2<f32>,
+    height: f32, anisotropy: f32,
+    // Metres from the camera beyond which the sky alone lights it; 0: never.
+    sky_lit_from: f32, _pad: f32,
     albedo: vec3<f32>, _pad_albedo: f32,
     emission: vec3<f32>, _pad_emission: f32,
     // Heights above a planet: centre (world m), radius (m); radius 0: along Y.

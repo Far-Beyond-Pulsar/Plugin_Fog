@@ -106,6 +106,11 @@ impl MediumProps {
 pub struct GlobalFogComponent {
     #[property(category = "Medium")]
     pub enabled: bool,
+    /// Metres from the camera beyond which the sky alone lights the fog: no sun,
+    /// lamp or shadow, and none of their cost. 0: its lights reach it at any
+    /// distance. Needs an atmosphere in the level; without one it does nothing.
+    #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Medium")]
+    pub sky_lit_from: f32,
     #[sub_props]
     #[serde(flatten)]
     pub medium: MediumProps,
@@ -115,6 +120,7 @@ impl Default for GlobalFogComponent {
     fn default() -> Self {
         Self {
             enabled: true,
+            sky_lit_from: 0.0,
             medium: MediumProps::default(),
         }
     }

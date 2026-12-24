@@ -23,9 +23,17 @@ One world unit is one metre. Extinction is absorption plus scattering in inverse
 metres; albedo is the scattering fraction; emission is scene-linear radiance per
 metre, independent of extinction. Media overlap additively. Anisotropy uses a
 scattering-weighted effective HG phase. The light from all sides is the frame's
-(`helio_frame_api::air_light`: the sky's, its ground's and what GI's probes hold
-of the scene's bounce), one filtered fetch per froxel; without a publisher there
+(`helio_frame_api::air_light`: the sky's and its ground's, mixed towards a
+registered source of the scene's bounce where one exists), one filtered fetch per froxel; without a publisher there
 is none, never a constant in its place.
+
+`sky_lit_from` (metres; 0, the default, is off) lights the global medium by the
+sky alone beyond that distance from the camera: no sun, lamp or shadow there,
+and none of their cost in froxels wholly past it. The sky is the frame's sky
+table under the medium's phase (`sky_inscatter`); a froxel the distance crosses
+takes both lights by its share. It is the open sky, not darkened by what stands
+round the froxel nor by the medium. Without an atmosphere it does nothing, and
+local volumes keep their lights at any distance.
 
 Build a local AABB with `LocalFogVolumeComponent::new(min, max, medium)` and
 adjust `edge_fade` in metres. `set_medium` and `medium()` pack/unpack the medium;
