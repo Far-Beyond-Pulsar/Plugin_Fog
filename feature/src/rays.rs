@@ -46,6 +46,8 @@ pub fn tracer() -> Tracer {
         }),
         // The trace writes a meeting's row as it takes the ray.
         surface: Arc::new(|_, _, _| Ok(())),
+        // A medium is met, not passed.
+        way: stream::no_way(),
     }
 }
 
@@ -215,7 +217,7 @@ impl RenderPass for FogRaysPass {
 mod tests {
     use super::*;
     use crate::{fog_mode, GlobalFogRow, LocalFogVolumeRow};
-    use helio_frame_api::rays::stream::{SceneHit, SceneRay, StreamHeader};
+    use helio_frame_api::rays::stream::{SceneHit, SceneRay, SceneSurface, StreamHeader};
     use wgpu::util::DeviceExt;
 
     const RAYS: u32 = 1 << 16;
@@ -254,8 +256,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         /// What the density says that share is.
         expected: f32,
         hits: Vec<SceneHit>,
-        /// The surface rows' words.
-        rows: Vec<[u32; 8]>,
+        rows: Vec<SceneSurface>,
     }
 
     /// The tracer over `RAYS` rays along `dir` from `origin`, each a hair
@@ -320,7 +321,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
             storage(bytemuck::bytes_of(&StreamHeader::of(RAYS))),
             storage(bytemuck::cast_slice(&rays)),
             storage(&vec![0; RAYS as usize * SceneHit::BYTES as usize]),
-            storage(&vec![0; RAYS as usize * 32]),
+            storage(&vec![0; RAYS as usize * SceneSurface::BYTES as usize]),
             storage(bytemuck::bytes_of(&FogGlobals::of_medium(
                 glam::DVec3::ZERO,
                 3.0,
@@ -541,7 +542,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         for (hit, row) in met.hits.iter().zip(&met.rows) {
             assert!(hit.t > 0.0);
             // The albedo's first channel, 16 bits.
-            first += u32::from(row[0] & 0xffff == 0xffff);
+            first += u32::from(row.normal & 0xffff == 0xffff);
             distance += hit.t / RAYS as f32;
         }
         let share = first as f32 / RAYS as f32;
