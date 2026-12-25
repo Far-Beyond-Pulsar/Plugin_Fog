@@ -10,7 +10,6 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 #[path = "support/read_fog.rs"]
 mod read_fog;
-use read_fog::ReadFog;
 use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports};
 use helio_core::{
     BufferHandle, BufferKey, GpuCameraUniforms, RenderPass, SceneBufferProjection, SceneInput,
@@ -18,8 +17,10 @@ use helio_core::{
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_TABLE, SKY_TABLE_BYTES};
 use helio_light_api::{GpuLight, LightType, LIGHT_LIST};
 use helio_pass_volumetric_fog::{
-    GlobalFogRow, VolumetricFogPass, GLOBAL_FOG_MEDIA, VOLUMETRIC_FOG_SETTINGS,
+    GlobalFogRow, VolumetricFogPass, VolumetricFogSettingsRow, GLOBAL_FOG_MEDIA,
+    VOLUMETRIC_FOG_SETTINGS,
 };
+use read_fog::ReadFog;
 use wgpu::util::DeviceExt;
 
 #[path = "support/air.rs"]
@@ -167,26 +168,32 @@ fn column_of(
         [0.0; 2],
         projection,
     );
-    let settings = helio_pass_volumetric_fog::VolumetricFogSettingsRow {
+    let settings = VolumetricFogSettingsRow {
         max_distance: DEPTH,
         ..Default::default()
     };
     let handles = [
-        (LIGHT_LIST, init(bytemuck::bytes_of(&sun), rows)),
+        (
+            LIGHT_LIST,
+            size_of::<GpuLight>(),
+            init(bytemuck::bytes_of(&sun), rows),
+        ),
         (
             GLOBAL_FOG_MEDIA.name(),
+            size_of::<GlobalFogRow>(),
             init(bytemuck::bytes_of(&medium), rows),
         ),
         (
             VOLUMETRIC_FOG_SETTINGS.name(),
+            size_of::<VolumetricFogSettingsRow>(),
             init(bytemuck::bytes_of(&settings), rows),
         ),
     ]
-    .map(|(name, buffer)| {
+    .map(|(name, row_bytes, buffer)| {
         let handle = BufferHandle {
             buffer,
             epoch: 0,
-            row_bytes: 16,
+            row_bytes: row_bytes as u64,
             content_generation: 0,
         };
         (BufferKey::of(name), handle)
@@ -194,7 +201,9 @@ fn column_of(
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 16,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     let mut graph = helio_core::RenderGraph::new_with_external_device(device, queue);
@@ -207,14 +216,17 @@ fn column_of(
     }
     graph.add_pass(Box::new(VolumetricFogPass::new(device)));
     let module = helio_core::shader::module(device, "read fog", READ);
-    graph.add_pass(Box::new(ReadFog::new(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    graph.add_pass(Box::new(ReadFog::new(
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
             layout: None,
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
             cache: None,
-        }), output.clone())));
+        }),
+        output.clone(),
+    )));
     graph.lock(160, 90);
     let target = device
         .create_texture(&wgpu::TextureDescriptor {
