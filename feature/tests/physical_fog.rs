@@ -470,7 +470,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
             &[
                 (1, &fog),
                 (2, &globals),
-                (12, &indices),
+                (10, &indices),
                 (14, &g.buffer),
                 (15, &l.buffer),
                 (20, &output),
@@ -669,7 +669,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
         (2, &globals),
         (3, &lights),
         (4, &matrices),
-        (12, &indices),
+        (10, &indices),
         (14, &global),
         (15, &local),
         (30, &output),

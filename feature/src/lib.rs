@@ -360,8 +360,10 @@ pub struct VolumetricFogPass {
     cull_pipeline: helio_core::shader::DeferredCompute,
     resolve_bgl: wgpu::BindGroupLayout,
     classify_bgl: wgpu::BindGroupLayout,
+    cull_bgl: wgpu::BindGroupLayout,
     resolve_bg: Option<wgpu::BindGroup>,
     classify_bg: Option<wgpu::BindGroup>,
+    cull_bg: Option<wgpu::BindGroup>,
     inject_pipeline: helio_core::shader::DeferredCompute,
     integrate_pipeline: helio_core::shader::DeferredCompute,
     inject_bgl: wgpu::BindGroupLayout,
@@ -482,6 +484,7 @@ impl VolumetricFogPass {
             });
             self.resolve_bg = None;
             self.classify_bg = None;
+            self.cull_bg = None;
         }
         self
     }
@@ -673,17 +676,8 @@ impl VolumetricFogPass {
             storage3d(9),   // scatter out
             storage_ro(14), // global world media
             storage_ro(15), // local world media
-            storage_rw(19), // per-cluster light lists
-            wgpu::BindGroupLayoutEntry {
-                binding: 12,
-                visibility: cv,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
+            storage_ro(11), // per-cluster light lists
+            storage_ro(10), // the frame's active media
         ];
         if occluders.is_some() {
             inject_entries.retain(|entry| !SHADOW_MAP_BINDINGS.contains(&entry.binding));
@@ -722,7 +716,7 @@ impl VolumetricFogPass {
             entries: &[
                 storage_ro(0),
                 uniform(1),
-                storage_rw(12),
+                storage_ro(10),
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
                     visibility: cv,
@@ -737,9 +731,19 @@ impl VolumetricFogPass {
             entries: &[tex3d(0), storage3d(1)],
         });
 
+        let cull_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Fog Cluster Lights BGL"),
+            entries: &[
+                storage_ro(0),
+                uniform(1),
+                storage_ro(3),
+                storage_ro(10),
+                storage_rw(19),
+            ],
+        });
         let cull_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Fog Cluster Lights PL"),
-            bind_group_layouts: &[Some(&inject_bgl)],
+            bind_group_layouts: &[Some(&cull_bgl)],
             immediate_size: 0,
         });
         // Group 1 is the integration's alone.
@@ -934,8 +938,10 @@ impl VolumetricFogPass {
             cull_pipeline,
             resolve_bgl,
             classify_bgl,
+            cull_bgl,
             resolve_bg: None,
             classify_bg: None,
+            cull_bg: None,
             resolved_fog_buf,
             indirect_buf,
             clusters_buf,
@@ -1133,6 +1139,7 @@ impl RenderPass for VolumetricFogPass {
             self.integrate_g0_bg = None;
             self.resolve_bg = None;
             self.classify_bg = None;
+            self.cull_bg = None;
             self.history_valid = false;
         }
         // The list can only be cut when it has room for more than the bound.
@@ -1273,6 +1280,7 @@ impl RenderPass for VolumetricFogPass {
             self.integrate_g0_bg = None;
             self.resolve_bg = None;
             self.classify_bg = None;
+            self.cull_bg = None;
         }
 
         let buffer_group =
@@ -1315,6 +1323,17 @@ impl RenderPass for VolumetricFogPass {
                     (15, &local_buf),
                 ],
             ));
+            self.cull_bg = Some(buffer_group(
+                "Fog Cluster Lights BG",
+                &self.cull_bgl,
+                &[
+                    (0, camera_buf),
+                    (1, &self.fog_uniform_buf),
+                    (3, &lights_buf),
+                    (10, &self.active_media_buf),
+                    (19, &self.clusters_buf),
+                ],
+            ));
         }
 
         if self.inject_bg[write_idx].is_none() {
@@ -1328,11 +1347,11 @@ impl RenderPass for VolumetricFogPass {
                     resource: local_buf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 19,
+                    binding: 11,
                     resource: self.clusters_buf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 12,
+                    binding: 10,
                     resource: self.active_media_buf.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
@@ -1433,7 +1452,7 @@ impl RenderPass for VolumetricFogPass {
                 layout: &self.integrate_g0_bgl,
                 entries: &[
                     wgpu::BindGroupEntry {
-                        binding: 12,
+                        binding: 10,
                         resource: self.active_media_buf.as_entire_binding(),
                     },
                     wgpu::BindGroupEntry {
@@ -1520,7 +1539,7 @@ impl RenderPass for VolumetricFogPass {
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.cull_pipeline);
-            pass.set_bind_group(0, inject_bg, &[]);
+            pass.set_bind_group(0, self.cull_bg.as_ref().unwrap(), &[]);
             pass.dispatch_workgroups_indirect(&self.indirect_buf, 12);
         }
         if let Some(query) = &self.timing_query {

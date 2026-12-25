@@ -91,7 +91,11 @@ struct ActiveMedia {
     // SceneDB light row, so the list never overflows (Pulsar-Native#838).
     lights: array<u32>,
 }
-@group(0) @binding(12) var<storage, read_write> media_list: ActiveMedia;
+// Written by the resolve and the classification (`media_state`), read by every
+// stage after them (`media_list`, the same buffer). The readers walk it per
+// froxel and per march step, and DirectX 12 reads a writable buffer slower.
+@group(0) @binding(12) var<storage, read_write> media_state: ActiveMedia;
+@group(0) @binding(10) var<storage, read> media_list: ActiveMedia;
 // Distinct layout for classification: this buffer is never bound while used
 // as an indirect-dispatch argument (STORAGE_WRITE and INDIRECT conflict).
 // [0..3] inject, [3..6] cull, [6..9] integrate (columns of the allocated grid),
@@ -102,7 +106,9 @@ struct ActiveMedia {
 @group(0) @binding(16) var<storage, read> render_settings: array<RenderSettings>;
 @group(0) @binding(18) var<storage, read_write> resolved_fog: FogUniforms;
 struct Cluster { count: u32, lights: array<u32, 64> }
-@group(0) @binding(19) var<storage, read_write> clusters: array<Cluster>;
+// Written by `cs_cull` (`cluster_lights`), read by `cs_inject` (`clusters`).
+@group(0) @binding(19) var<storage, read_write> cluster_lights: array<Cluster>;
+@group(0) @binding(11) var<storage, read> clusters: array<Cluster>;
 
 // SceneDB rows are indexed by entity, so every scanned array spans the whole
 // entity range and is mostly holes. Scans use one 256-thread workgroup and
@@ -156,25 +162,25 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
     var epoch = 0u;
     // The volumetric settings' range when a row selects one, else 1 km.
     var range = 1000.0;
-    media_list.render_enabled = fog_globals.enabled;
-    media_list.temporal_blend = finite_clamp(fog_globals.temporal_blend, 0.01, 1.0);
-    media_list.history_rejection = 0.8;
-    media_list.light_max_distance = range;
-    media_list.light_samples = 16u;
-    media_list.ambient_off = 0u;
-    media_list.single_scattering = 0u;
+    media_state.render_enabled = fog_globals.enabled;
+    media_state.temporal_blend = finite_clamp(fog_globals.temporal_blend, 0.01, 1.0);
+    media_state.history_rejection = 0.8;
+    media_state.light_max_distance = range;
+    media_state.light_samples = 16u;
+    media_state.ambient_off = 0u;
+    media_state.single_scattering = 0u;
     if selected != 0xffffffffu {
         let s = render_settings[selected];
         quality = min(s.quality, 1u);
         epoch = s.history_epoch;
         range = s.max_distance;
-        media_list.render_enabled &= s.enabled;
-        media_list.temporal_blend = finite_clamp(s.temporal_blend, 0.01, 1.0);
-        media_list.history_rejection = finite_clamp(s.history_rejection, 0.01, 1.0);
-        media_list.light_max_distance = finite_clamp(s.light_max_distance, 0.1, 100000.0);
-        media_list.light_samples = select(clamp(s.light_samples, 8u, 32u), select(16u, 24u, quality == 1u), s.light_samples == 0u);
-        media_list.ambient_off = s.ambient_off;
-        media_list.single_scattering = s.single_scattering;
+        media_state.render_enabled &= s.enabled;
+        media_state.temporal_blend = finite_clamp(s.temporal_blend, 0.01, 1.0);
+        media_state.history_rejection = finite_clamp(s.history_rejection, 0.01, 1.0);
+        media_state.light_max_distance = finite_clamp(s.light_max_distance, 0.1, 100000.0);
+        media_state.light_samples = select(clamp(s.light_samples, 8u, 32u), select(16u, 24u, quality == 1u), s.light_samples == 0u);
+        media_state.ambient_off = s.ambient_off;
+        media_state.single_scattering = s.single_scattering;
     }
     // Grow (never shrink) the range to the farthest bounded medium, in coarse
     // geometric steps so it does not change every frame as the camera moves:
@@ -184,15 +190,15 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         range = min(exp2(ceil(log2(media_far * 1.05) * 2.0) * 0.5), 20000.0);
     }
     range = finite_clamp(range, MEDIA_NEAR + 0.01, 100000.0);
-    media_list.history_compatible = select(0u, 1u,
-        abs(media_list.previous_range - range) < 0.001 && media_list.previous_epoch == epoch && media_list.previous_quality == quality);
-    media_list.previous_range = range;
-    media_list.previous_epoch = epoch;
-    media_list.previous_quality = quality;
-    media_list.epoch = epoch;
-    media_list.grid = max(fog_globals.grid / select(2u, 1u, quality == 1u), vec3<u32>(1));
+    media_state.history_compatible = select(0u, 1u,
+        abs(media_state.previous_range - range) < 0.001 && media_state.previous_epoch == epoch && media_state.previous_quality == quality);
+    media_state.previous_range = range;
+    media_state.previous_epoch = epoch;
+    media_state.previous_quality = quality;
+    media_state.epoch = epoch;
+    media_state.grid = max(fog_globals.grid / select(2u, 1u, quality == 1u), vec3<u32>(1));
     config.fog_max_distance = range;
-    if media_list.render_enabled == 0u { config.fog_enabled = 0u; }
+    if media_state.render_enabled == 0u { config.fog_enabled = 0u; }
     resolved_fog = config;
 
 }
@@ -273,7 +279,7 @@ fn cs_classify(@builtin(local_invocation_index) lid: u32) {
     // of the chunk counts places every active row in row order. The list is
     // complete however many lights are active, and later stages loop over it
     // instead of every allocated row (Pulsar-Native#838).
-    let light_rows = min(arrayLength(&lights), arrayLength(&media_list.lights));
+    let light_rows = min(arrayLength(&lights), arrayLength(&media_state.lights));
     let light_chunk = (light_rows + SCAN_THREADS - 1u) / SCAN_THREADS;
     let light_begin = min(lid * light_chunk, light_rows);
     let light_end = min(light_begin + light_chunk, light_rows);
@@ -300,7 +306,7 @@ fn cs_classify(@builtin(local_invocation_index) lid: u32) {
     var light_slot = wg_light_offsets[lid];
     for (var i = light_begin; i < light_end; i++) {
         if primary_scattering_light(lights[i]) {
-            media_list.lights[light_slot] = i;
+            media_state.lights[light_slot] = i;
             light_slot++;
         }
     }
@@ -313,38 +319,38 @@ fn cs_classify(@builtin(local_invocation_index) lid: u32) {
         let row = wg_global_rows[lid];
         var rank = 0u;
         for (var j = 0u; j < min(global_total, 64u); j++) { rank += select(0u, 1u, wg_global_rows[j] < row); }
-        media_list.globals[rank] = row;
+        media_state.globals[rank] = row;
     }
     if lid < min(local_total, 64u) {
         let row = wg_local_rows[lid];
         var rank = 0u;
         for (var j = 0u; j < min(local_total, 64u); j++) { rank += select(0u, 1u, wg_local_rows[j] < row); }
-        media_list.locals[rank] = row;
+        media_state.locals[rank] = row;
     }
     if lid != 0u { return; }
 
-    media_list.global_count = global_total;
-    media_list.local_count = local_total;
-    media_list.light_count = light_total;
+    media_state.global_count = global_total;
+    media_state.local_count = local_total;
+    media_state.light_count = light_total;
     // Lights (structural) and media (by value) share one commutative hash.
     let light_hash = atomicLoad(&wg_light_hash) ^ light_total;
-    if media_list.previous_light_hash != light_hash { media_list.history_compatible = 0u; }
-    media_list.previous_light_hash = light_hash;
-    media_list.has_medium = select(0u, 1u, media_list.render_enabled != 0u &&
-        media_list.global_count + media_list.local_count > 0u);
-    let was_active = media_list.last_active;
-    if media_list.has_medium != media_list.last_active { media_list.history_compatible = 0u; }
-    media_list.last_active = media_list.has_medium;
-    let tiles = (media_list.grid.xy + vec2<u32>(7)) / 8u;
-    dispatch[0] = tiles.x * media_list.has_medium;
+    if media_state.previous_light_hash != light_hash { media_state.history_compatible = 0u; }
+    media_state.previous_light_hash = light_hash;
+    media_state.has_medium = select(0u, 1u, media_state.render_enabled != 0u &&
+        media_state.global_count + media_state.local_count > 0u);
+    let was_active = media_state.last_active;
+    if media_state.has_medium != media_state.last_active { media_state.history_compatible = 0u; }
+    media_state.last_active = media_state.has_medium;
+    let tiles = (media_state.grid.xy + vec2<u32>(7)) / 8u;
+    dispatch[0] = tiles.x * media_state.has_medium;
     dispatch[1] = tiles.y;
-    dispatch[2] = media_list.grid.z;
-    dispatch[3] = tiles.x * media_list.has_medium;
+    dispatch[2] = media_state.grid.z;
+    dispatch[3] = tiles.x * media_state.has_medium;
     dispatch[4] = tiles.y;
-    dispatch[5] = (media_list.grid.z + 3u) / 4u;
+    dispatch[5] = (media_state.grid.z + 3u) / 4u;
     // Integration rewrites the whole grid. With no medium this frame or last,
     // the grid already holds the neutral (0,0,0,1) and needs no work at all.
-    let integrate = select(0u, 1u, media_list.has_medium != 0u || was_active != 0u);
+    let integrate = select(0u, 1u, media_state.has_medium != 0u || was_active != 0u);
     dispatch[6] = ((fog_globals.grid.x + 7u) / 8u) * integrate;
     dispatch[7] = (fog_globals.grid.y + 7u) / 8u;
     dispatch[8] = 1u;
@@ -397,10 +403,10 @@ fn cs_cull(@builtin(global_invocation_id) tile: vec3<u32>) {
         if !light_active(l) { continue; }
         let delta = l.position_range.xyz - clamp(l.position_range.xyz, lo, hi);
         if l.light_type != LIGHT_DIRECTIONAL && dot(delta, delta) > l.position_range.w * l.position_range.w { continue; }
-        if count < 64u { clusters[id].lights[count] = index; }
+        if count < 64u { cluster_lights[id].lights[count] = index; }
         count++;
     }
-    clusters[id].count = count;
+    cluster_lights[id].count = count;
 }
 
 // Integration reads the scattering grid written above and writes the accumulated
