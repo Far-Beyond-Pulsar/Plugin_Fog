@@ -8,9 +8,12 @@
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
+#[path = "support/read_fog.rs"]
+mod read_fog;
+use read_fog::ReadFog;
+use helio_core::render_environment::ENVIRONMENT;
 use helio_core::{
-    BlasGeometry, BlasManager, BlasSegment, BufferHandle, BufferKey, GpuCameraUniforms, RenderPass,
-    ResourceKey, SceneBufferProjection, SceneInput, TlasInstanceInput, TlasManager,
+    BlasGeometry, BlasManager, BlasSegment, BufferHandle, BufferKey, GpuCameraUniforms, SceneBufferProjection, SceneInput, TlasInstanceInput, TlasManager,
 };
 use helio_light_api::{GpuLight, LightType, LIGHT_LIST};
 use helio_mesh_api::{RayInstance, MESH_INDICES, MESH_VERTICES, RAY_INSTANCES};
@@ -66,6 +69,7 @@ struct Rig {
     frame: u64,
     lights: wgpu::Buffer,
     graph: helio_core::RenderGraph,
+    casters: Option<Casters>,
     output: wgpu::Buffer,
     target: wgpu::TextureView,
     vertices: wgpu::Buffer,
@@ -99,83 +103,32 @@ impl SceneInput for Rig {
     }
 }
 
-/// Publishes the frame's TLAS and its rows, as the meshes' projection does.
-#[derive(Default)]
-struct Casters {
-    built: Option<(BlasManager, TlasManager, wgpu::Buffer)>,
-}
+/// The frame's TLAS and its rows, which the host supplies as the meshes'
+/// projection does.
+type Casters = (BlasManager, TlasManager, wgpu::Buffer);
 
-impl RenderPass for Casters {
-    fn name(&self) -> &'static str {
-        "Casters"
-    }
-    fn writes(&self) -> &'static [&'static str] {
-        &[helio_core::resource_keys::RENDER_ENVIRONMENT, RAY_INSTANCES]
-    }
-    fn publish<'a>(&self, registry: &mut helio_core::ResourceRegistry<'a>) {
-        let Some((_, tlas, rows)) = &self.built else {
-            return;
-        };
-        // The pass outlives the frame it publishes to.
-        let tlas: &'a wgpu::Tlas = unsafe { std::mem::transmute(tlas.tlas().unwrap()) };
-        let rows: &'a wgpu::Buffer = unsafe { std::mem::transmute(rows) };
-        registry.write(
-            helio_core::resource_keys::render_environment(),
-            helio_core::RenderEnvironment {
-                clear_color: [0.0; 4],
-                ambient_color: [0.0; 3],
-                ambient_intensity: 0.0,
-                tlas: Some(tlas),
-            },
-            "Casters",
-        );
-        registry.write_buffer(ResourceKey::new(RAY_INSTANCES), rows, "Casters");
-    }
-    fn execute(&mut self, _ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
-        Ok(())
-    }
-}
-
-/// Copies the light the middle column of the grid sends the camera: the
-/// integrated scattering at its last slice.
-struct ReadFog {
-    pipeline: wgpu::ComputePipeline,
-    output: wgpu::Buffer,
-}
-
-impl RenderPass for ReadFog {
-    fn name(&self) -> &'static str {
-        "ReadFog"
-    }
-    fn reads(&self) -> &'static [&'static str] {
-        &[helio_pass_volumetric_fog::FOG_ACCUM]
-    }
-    fn execute(&mut self, ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
-        let view = ctx
-            .registry
-            .get(ResourceKey::new(helio_pass_volumetric_fog::FOG_ACCUM))
-            .unwrap();
-        let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+/// The traced fog and its reader, in a graph of their own.
+fn graph(
+    device: &Arc<wgpu::Device>,
+    queue: &Arc<wgpu::Queue>,
+    output: &wgpu::Buffer,
+) -> helio_core::RenderGraph {
+    let module = helio_core::shader::module(device, "read fog", READ);
+    let mut graph = helio_core::RenderGraph::new_with_external_device(device, queue);
+    graph.add_pass(Box::new(VolumetricFogPass::traced(device, queue)));
+    graph.add_pass(Box::new(ReadFog::new(
+        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.output.as_entire_binding(),
-                },
-            ],
-        });
-        let mut cmds = ctx.graphics_cmds();
-        let mut pass = cmds.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
-        Ok(())
-    }
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        }),
+        output.clone(),
+    )));
+    graph.lock(160, 90);
+    graph
 }
 
 const READ: &str = "
@@ -262,25 +215,10 @@ impl Rig {
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let module = helio_core::shader::module(&device, "read fog", READ);
-        let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
-        graph.add_pass(Box::new(Casters::default()));
-        graph.add_pass(Box::new(VolumetricFogPass::traced(&device, &queue)));
-        graph.add_pass(Box::new(ReadFog {
-            pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: None,
-                layout: None,
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            }),
-            output: output.clone(),
-        }));
-        graph.lock(160, 90);
+        let graph = graph(&device, &queue, &output);
         let target = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -305,6 +243,7 @@ impl Rig {
             frame: 0,
             lights,
             graph,
+            casters: None,
             output,
             target,
             vertices,
@@ -391,7 +330,7 @@ impl Rig {
         tlas.build_masked(&mut encoder, &instances, &blas, &masks)
             .unwrap();
         self.queue.submit([encoder.finish()]);
-        self.graph.find_pass_mut::<Casters>().unwrap().built = Some((blas, tlas, rows));
+        self.casters = Some((blas, tlas, rows));
     }
 
     /// Draws a frame and reads the light the medium sends down the middle.
@@ -402,6 +341,20 @@ impl Rig {
             &mut self.graph,
             helio_core::RenderGraph::new_with_external_device(&self.device, &self.queue),
         );
+        if let Some((_, tlas, rows)) = &self.casters {
+            if let Some(column) = graph.host(ENVIRONMENT) {
+                graph.set_value(
+                    column,
+                    helio_core::RenderEnvironment {
+                        tlas: tlas.tlas().cloned(),
+                        ..Default::default()
+                    },
+                );
+            }
+            if let Some(column) = graph.host(RAY_INSTANCES) {
+                graph.set_buffer(column, rows);
+            }
+        }
         graph.execute(self, &target, &target).unwrap();
         self.graph = graph;
         let read = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -426,8 +379,7 @@ impl Rig {
     /// A first frame's light: no history, every tap at once.
     fn first(&mut self) -> Vec3 {
         let (device, queue) = (self.device.clone(), self.queue.clone());
-        *self.graph.find_pass_mut::<VolumetricFogPass>().unwrap() =
-            VolumetricFogPass::traced(&device, &queue);
+        self.graph = graph(&device, &queue, &self.output);
         self.draw()
     }
 }

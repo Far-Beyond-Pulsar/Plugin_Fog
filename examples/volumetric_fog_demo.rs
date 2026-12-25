@@ -650,34 +650,6 @@ fn probe() {
         "volumetric_fog_probe.png",
     );
     println!("[probe] mean {mean:.2}/255 -> volumetric_fog_probe.png");
-    if std::env::var_os("PROBE_SHADOW_DEBUG").is_some() {
-        if let Some(batch) = renderer.find_pass::<helio_pass_object_batch::ObjectBatchPass>() {
-            println!(
-                "[probe] batch counts (draws, shadow static, shadow movable) = {:?}",
-                batch.counts()
-            );
-        }
-        if let Some(matrix_pass) =
-            renderer.find_pass::<helio_pass_shadow_matrix::ShadowMatrixPass>()
-        {
-            let src = matrix_pass.matrices();
-            let dump = device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: src.size(),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut e = device.create_command_encoder(&Default::default());
-            e.copy_buffer_to_buffer(src, 0, &dump, 0, src.size());
-            queue.submit([e.finish()]);
-            dump.slice(..)
-                .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-            let m: Vec<f32> =
-                bytemuck::cast_slice(&dump.slice(..).get_mapped_range().unwrap()).to_vec();
-            println!("[probe] matrix 0 = {:?}", &m[..16]);
-        }
-    }
 }
 
 /// The colonnade's haze: a local medium just larger than the hall, with a

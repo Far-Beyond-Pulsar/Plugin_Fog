@@ -33,7 +33,7 @@ pub mod host_rows;
 #[cfg(feature = "gpu")]
 pub use feature::RayFogFeature;
 #[cfg(feature = "gpu")]
-pub use pass::{RayFogPass, DEBUG_VIEWS, DEBUG_VIEW_FIRST};
+pub use pass::{RayFogPass, RayFogProbe, DEBUG_VIEWS, DEBUG_VIEW_FIRST, RAY_FOG_PROBE};
 #[cfg(feature = "gpu")]
 pub use settings::{RayFogSettings, SunVisibility, RAY_FOG};
 
@@ -41,12 +41,6 @@ pub use settings::{RayFogSettings, SunVisibility, RAY_FOG};
 /// wispy volumes drift with.
 #[cfg(feature = "gpu")]
 pub const RAY_FOG_WIND: &str = "ray_fog_wind";
-/// Graph keys of the fog as a layer of the frame's media
-/// (`helio_frame_api::media::MediaLayer`): its light and its distances.
-#[cfg(feature = "gpu")]
-pub const RAY_FOG_LAYER: &str = "ray_fog_layer";
-#[cfg(feature = "gpu")]
-pub const RAY_FOG_LAYER_INFO: &str = "ray_fog_layer_info";
 /// The global rows' buffer (`RayFogRow`, one per view, [`MAX_GLOBAL_ROWS`]).
 #[cfg(feature = "gpu")]
 pub const RAY_FOG_GLOBAL: &str = "ray_fog_global";

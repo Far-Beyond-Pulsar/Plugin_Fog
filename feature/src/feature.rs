@@ -3,12 +3,9 @@
 //! which the frame's media composite puts over the scene colour.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
-use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::{air_light, media, FrameNode, Slot};
 
-use crate::{
-    FogSettings, VolumetricFogPass, FOG_ACCUM, FOG_PARAMETERS, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA,
-};
+use crate::{FogSettings, VolumetricFogPass, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
 
 /// The scene buffers its medium comes from.
 const ROWS: &[&str] = &[GLOBAL_FOG_MEDIA.name(), LOCAL_FOG_MEDIA.name()];
@@ -35,7 +32,8 @@ impl Feature for FogFeature {
                 "Passes: Post",
                 "Accumulates volumetric fog lit by the shadowed lights.",
                 |build| {
-                    let air_light = air_light::request(build, ROWS)?;
+                    // Adds whatever fills the air's light, before the pass reads it.
+                    air_light::request(build, ROWS)?;
                     let settings = build
                         .env
                         .setting::<FogSettings>()
@@ -46,10 +44,7 @@ impl Feature for FogFeature {
                     } else {
                         VolumetricFogPass::new(build.env.device)
                     };
-                    let mut pass = pass
-                        .with_settings(build.env.device, &settings)
-                        .with_sun_transmittance(sun_transmittance::current(build.env))
-                        .with_air_light(air_light);
+                    let mut pass = pass.with_settings(build.env.device, &settings);
                     if !helio_light_api::shadows_traced(build.env) {
                         // Untraced, the froxels read the maps out to the fog's distance, against
                         // the sky too. A view row may ask for another distance, which only the
@@ -61,17 +56,11 @@ impl Feature for FogFeature {
                             pass.with_media_reach(demand.media_reader(), settings.row.max_distance);
                     }
                     build.graph.add_pass(Box::new(pass));
-                    media::publish(
-                        build.env,
-                        media::MediaResources {
-                            grid: FOG_ACCUM,
-                            parameters: FOG_PARAMETERS,
-                            rows: ROWS,
-                        },
-                    );
+                    media::join_soft(build.env, ROWS);
                     Ok(())
                 },
             )
+            .with_ports::<crate::FogPorts>()
             .in_slot(Slot::Media, 0),
         );
     }

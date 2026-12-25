@@ -1,0 +1,74 @@
+//! A consumer of the frame's medium (`media::GRID`): runs a test's shader over
+//! the grid (binding 0) into its buffer (binding 1). A frame without a medium
+//! clears the buffer, which therefore needs `COPY_DST`.
+
+use helio_core::graph::ports::{Io, Opt, PortDecl, Ports, Value};
+use helio_core::PortReads;
+use helio_frame_api::media;
+
+#[derive(Clone, Copy)]
+struct ReadFogPorts {
+    grid: Opt<Value<media::MediaGrid>>,
+}
+
+impl Ports for ReadFogPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            grid: io.maybe("media_grid", media::GRID),
+        }
+    }
+}
+
+pub struct ReadFog {
+    decls: Vec<PortDecl>,
+    io: ReadFogPorts,
+    pipeline: wgpu::ComputePipeline,
+    output: wgpu::Buffer,
+}
+
+impl ReadFog {
+    pub fn new(pipeline: wgpu::ComputePipeline, output: wgpu::Buffer) -> Self {
+        let (decls, io) = ReadFogPorts::declared(Vec::new());
+        Self {
+            decls,
+            io,
+            pipeline,
+            output,
+        }
+    }
+}
+
+impl helio_core::RenderPass for ReadFog {
+    fn name(&self) -> &'static str {
+        "FogTestReadback"
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn execute(&mut self, ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
+        let Some(medium) = ctx.try_value(self.io.grid) else {
+            ctx.graphics_cmds().clear_buffer(&self.output, 0, None);
+            return Ok(());
+        };
+        let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&medium.grid),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.output.as_entire_binding(),
+                },
+            ],
+        });
+        let mut cmds = ctx.graphics_cmds();
+        let mut pass = cmds.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        Ok(())
+    }
+}
