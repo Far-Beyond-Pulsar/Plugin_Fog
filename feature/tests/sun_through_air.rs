@@ -8,14 +8,17 @@
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
+#[path = "support/read_fog.rs"]
+mod read_fog;
+use read_fog::ReadFog;
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports};
 use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, RenderPass, ResourceKey, SceneBufferProjection,
-    SceneInput,
+    BufferHandle, BufferKey, GpuCameraUniforms, RenderPass, SceneBufferProjection, SceneInput,
 };
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_TABLE, SKY_TABLE_BYTES};
 use helio_light_api::{GpuLight, LightType, LIGHT_LIST};
 use helio_pass_volumetric_fog::{
-    GlobalFogRow, VolumetricFogPass, FOG_ACCUM, GLOBAL_FOG_MEDIA, VOLUMETRIC_FOG_SETTINGS,
+    GlobalFogRow, VolumetricFogPass, GLOBAL_FOG_MEDIA, VOLUMETRIC_FOG_SETTINGS,
 };
 use wgpu::util::DeviceExt;
 
@@ -60,62 +63,47 @@ impl SceneInput for Frame {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SkyPorts {
+    frame: Port<Buffer>,
+    table: Port<Buffer>,
+}
+
+impl Ports for SkyPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            frame: io.publish("sky_frame", SKY_FRAME),
+            table: io.publish("sky_table", SKY_TABLE),
+        }
+    }
+}
+
 /// Publishes the frame's sky and its table, as the atmosphere does.
-struct Sky([wgpu::Buffer; 2]);
+struct Sky {
+    decls: Vec<PortDecl>,
+    io: SkyPorts,
+    buffers: [wgpu::Buffer; 2],
+}
+
+impl Sky {
+    fn new(buffers: [wgpu::Buffer; 2]) -> Self {
+        let (decls, io) = SkyPorts::declared(Vec::new());
+        Self { decls, io, buffers }
+    }
+}
 
 impl RenderPass for Sky {
     fn name(&self) -> &'static str {
         "Sky"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        &[SKY_FRAME, SKY_TABLE]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
-    fn publish<'a>(&self, registry: &mut helio_core::ResourceRegistry<'a>) {
-        // The pass outlives the frame it publishes to.
-        let [frame, table]: &'a [wgpu::Buffer; 2] = unsafe { std::mem::transmute(&self.0) };
-        registry.write_buffer(ResourceKey::new(SKY_FRAME), frame, "Sky");
-        registry.write_buffer(ResourceKey::new(SKY_TABLE), table, "Sky");
+    fn publish(&self, ports: &mut helio_core::PassIo<'_>) {
+        ports.publish_buffer(self.io.frame, &self.buffers[0]);
+        ports.publish_buffer(self.io.table, &self.buffers[1]);
     }
     fn execute(&mut self, _ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
-        Ok(())
-    }
-}
-
-/// Copies what the middle column of the grid sends the camera: the integrated
-/// scattering at its last slice.
-struct ReadFog {
-    pipeline: wgpu::ComputePipeline,
-    output: wgpu::Buffer,
-}
-
-impl RenderPass for ReadFog {
-    fn name(&self) -> &'static str {
-        "ReadFog"
-    }
-    fn reads(&self) -> &'static [&'static str] {
-        &[FOG_ACCUM]
-    }
-    fn execute(&mut self, ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
-        let view = ctx.registry.get(ResourceKey::new(FOG_ACCUM)).unwrap();
-        let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.output.as_entire_binding(),
-                },
-            ],
-        });
-        let mut cmds = ctx.graphics_cmds();
-        let mut pass = cmds.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(1, 1, 1);
         Ok(())
     }
 }
@@ -206,30 +194,27 @@ fn column_of(
     let output = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 16,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     let mut graph = helio_core::RenderGraph::new_with_external_device(device, queue);
     if let Some((frame, table)) = sky {
         let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE;
-        graph.add_pass(Box::new(Sky([
+        graph.add_pass(Box::new(Sky::new([
             init(bytemuck::cast_slice(&frame), usage),
             init(bytemuck::cast_slice(&table), usage),
         ])));
     }
     graph.add_pass(Box::new(VolumetricFogPass::new(device)));
     let module = helio_core::shader::module(device, "read fog", READ);
-    graph.add_pass(Box::new(ReadFog {
-        pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    graph.add_pass(Box::new(ReadFog::new(device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
             layout: None,
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
             cache: None,
-        }),
-        output: output.clone(),
-    }));
+        }), output.clone())));
     graph.lock(160, 90);
     let target = device
         .create_texture(&wgpu::TextureDescriptor {

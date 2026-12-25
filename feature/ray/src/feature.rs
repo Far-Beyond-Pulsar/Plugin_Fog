@@ -6,9 +6,7 @@
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::{media, FrameNode, Slot};
 
-use crate::{
-    RayFogPass, RayFogSettings, RAY_FOG_GLOBAL, RAY_FOG_LAYER, RAY_FOG_LAYER_INFO, RAY_FOG_VOLUMES,
-};
+use crate::{RayFogPass, RayFogSettings, RAY_FOG_GLOBAL, RAY_FOG_VOLUMES};
 
 /// Ray fog ([`crate`]).
 pub struct RayFogFeature;
@@ -63,18 +61,16 @@ impl Feature for RayFogFeature {
                         pass = pass.with_media_reach(demand.media_reader());
                     }
                     build.graph.add_pass(Box::new(pass));
-                    media::publish_layer(
+                    media::join_layer(
                         build.env,
-                        media::MediaLayer {
-                            colour: RAY_FOG_LAYER,
-                            info: RAY_FOG_LAYER_INFO,
-                            metres: 1.0,
-                            in_scene_colour: false,
+                        media::LayerRows {
                             rows: &[RAY_FOG_GLOBAL, RAY_FOG_VOLUMES],
+                            in_scene_colour: false,
                         },
                     )
                 },
             )
+            .with_ports::<crate::pass::RayFogPorts>()
             .in_slot(Slot::Media, RAY_FOG_ORDER),
         );
     }

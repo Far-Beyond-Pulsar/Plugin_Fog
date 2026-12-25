@@ -192,7 +192,7 @@ fn main() {
     for (name, ms) in passes.iter().take(14) {
         println!("[timings] {name} {ms:.4}");
     }
-    if let Some(pass) = built.renderer.find_pass::<helio_pass_ray_fog::RayFogPass>() {
+    if let Some(pass) = built.renderer.offered(helio_pass_ray_fog::RAY_FOG_PROBE) {
         println!("[stats] ray_fog_resolved {:?}", pass.capture_resolved(&device, &queue));
         if let Some((_, px)) = pass.capture_scatter(&device, &queue) {
             let sum: f64 = px.iter().map(|p| f64::from(p[0] + p[1] + p[2]) / 3.0).sum();
@@ -221,7 +221,7 @@ fn main() {
 
 /// The mean of the fog the last frame left (after its temporal step).
 fn scatter_mean(built: &mut Built, device: &wgpu::Device, queue: &wgpu::Queue) -> f64 {
-    let pass = built.renderer.find_pass::<helio_pass_ray_fog::RayFogPass>().expect("ray fog pass");
+    let pass = built.renderer.offered(helio_pass_ray_fog::RAY_FOG_PROBE).expect("ray fog pass");
     let (_, px) = pass.capture_scatter(device, queue).expect("scatter");
     px.iter().map(|p| f64::from(p[0] + p[1] + p[2]) / 3.0).sum::<f64>() / px.len() as f64
 }

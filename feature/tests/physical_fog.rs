@@ -1,4 +1,8 @@
 //! Execute production WGSL and the real pass, not a CPU copy of its equations.
+#[path = "support/read_fog.rs"]
+mod read_fog;
+use read_fog::ReadFog;
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
 use helio_core::{CommandRecorder, GpuCameraUniforms, SceneBufferProjection, SceneInput};
 use helio_pass_volumetric_fog::host_rows::{
     GlobalFogComponent, LocalFogVolumeComponent, VolumetricFogSettingsComponent,
@@ -757,8 +761,29 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
         resource: no_pages.as_entire_binding(),
     });
     // No sun transmittance (no clouds).
-    let (no_clouds, no_cloud_frame) =
-        helio_frame_api::lighting::sun_transmittance::stand_in(&device);
+    let no_clouds = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("No sun transmittance"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: helio_frame_api::lighting::sun_transmittance::FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&Default::default());
+    let no_cloud_frame = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("No sun transmittance frame"),
+        size: helio_frame_api::lighting::sun_transmittance::FRAME_BYTES,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    });
     entries.push(wgpu::BindGroupEntry {
         binding: 24,
         resource: wgpu::BindingResource::TextureView(&no_clouds),
@@ -830,15 +855,34 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
     }
 }
 
+#[derive(Clone, Copy)]
+struct ShadowProducerPorts {
+    atlas: Port<Texture>,
+    matrices: Port<Buffer>,
+}
+
+impl Ports for ShadowProducerPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            atlas: io.publish("shadow_atlas", helio_light_api::SHADOW_ATLAS),
+            matrices: io.publish("shadow_matrices", helio_light_api::SHADOW_MATRICES),
+        }
+    }
+}
+
 // Raster clears stand in for a blocker covering each cube face. Changing them
 // every frame exercises the graphics-producer -> fog-consumer graph dependency.
 struct ShadowProducer {
+    decls: Vec<PortDecl>,
+    io: ShadowProducerPorts,
     atlas: wgpu::Texture,
     view: wgpu::TextureView,
     matrices: wgpu::Buffer,
     pipeline: wgpu::ComputePipeline,
     bg: wgpu::BindGroup,
-    clear_depth: f32,
+    /// The depth every face is cleared to, as bits; the test moves the
+    /// blocker through it.
+    clear_depth: Arc<std::sync::atomic::AtomicU32>,
 }
 impl ShadowProducer {
     fn new(device: &wgpu::Device, lights: &wgpu::Buffer) -> Self {
@@ -869,13 +913,16 @@ impl ShadowProducer {
         });
         let pipeline = pipeline(device, &shader, "test_matrices");
         let bg = group(device, &pipeline, &[(0, lights), (1, &matrices)]);
+        let (decls, io) = ShadowProducerPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             atlas,
             view,
             matrices,
             pipeline,
             bg,
-            clear_depth: 0.0,
+            clear_depth: Default::default(),
         }
     }
 }
@@ -883,34 +930,12 @@ impl helio_core::RenderPass for ShadowProducer {
     fn name(&self) -> &'static str {
         "FogTestShadowProducer"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        &[
-            helio_light_api::SHADOW_ATLAS,
-            helio_light_api::SHADOW_MATRICES,
-        ]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
-    fn publish<'a>(&self, registry: &mut helio_core::ResourceRegistry<'a>) {
-        let view: &'a wgpu::TextureView = unsafe { std::mem::transmute(&self.view) };
-        let matrices: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.matrices) };
-        registry.write_texture_view(
-            helio_core::ResourceKey::new(helio_light_api::SHADOW_ATLAS),
-            view,
-            "FogTestShadowProducer",
-        );
-        registry.write(
-            helio_light_api::shadow_matrices(),
-            helio_light_api::ShadowMatricesFrameData {
-                desired_matrices: None,
-                residency: None,
-                budget: Default::default(),
-                shadow_matrices: matrices,
-                shadow_count: 6,
-                per_caster_dirty_gen: [0; helio_light_api::MAX_SHADOW_CASTERS],
-                movable_objects_generation: 0,
-                caster_layout: None,
-            },
-            "FogTestShadowProducer",
-        );
+    fn publish(&self, ports: &mut helio_core::PassIo<'_>) {
+        ports.publish_view(self.io.atlas, &self.view);
+        ports.publish_buffer(self.io.matrices, &self.matrices);
     }
     fn execute(&mut self, ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
         let mut cmds = ctx.graphics_cmds();
@@ -928,7 +953,9 @@ impl helio_core::RenderPass for ShadowProducer {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.clear_depth),
+                        load: wgpu::LoadOp::Clear(f32::from_bits(
+                            self.clear_depth.load(std::sync::atomic::Ordering::Relaxed),
+                        )),
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -938,41 +965,6 @@ impl helio_core::RenderPass for ShadowProducer {
                 multiview_mask: None,
             });
         }
-        Ok(())
-    }
-}
-
-struct ReadFog {
-    pipeline: wgpu::ComputePipeline,
-    output: wgpu::Buffer,
-}
-impl helio_core::RenderPass for ReadFog {
-    fn name(&self) -> &'static str {
-        "FogTestReadback"
-    }
-    fn reads(&self) -> &'static [&'static str] {
-        &["fog_accum", "fog_parameters"]
-    }
-    fn execute(&mut self, ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
-        let view = ctx
-            .registry
-            .get(helio_core::ResourceKey::new("fog_accum"))
-            .unwrap();
-        let bg = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.output.as_entire_binding(),
-                },
-            ],
-        });
-        run(&mut ctx.graphics_cmds(), &self.pipeline, &bg);
         Ok(())
     }
 }
@@ -1014,7 +1006,7 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
     let output = buffer(
         &device,
         &[0; 32],
-        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
     );
     let lights = buffer(
         &device,
@@ -1022,12 +1014,11 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
-    graph.add_pass(Box::new(ShadowProducer::new(&device, &lights)));
+    let producer = ShadowProducer::new(&device, &lights);
+    let blocker = producer.clear_depth.clone();
+    graph.add_pass(Box::new(producer));
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
-    graph.add_pass(Box::new(ReadFog {
-        pipeline: pipeline(&device, &shader, "main"),
-        output: output.clone(),
-    }));
+    graph.add_pass(Box::new(ReadFog::new(pipeline(&device, &shader, "main"), output.clone())));
     graph.lock(160, 90);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -1125,13 +1116,13 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
         0.0,
         "current blocker must shadow the fog"
     );
-    graph.find_pass_mut::<ShadowProducer>().unwrap().clear_depth = 1.0;
+    blocker.store(1.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
     let unblocked = sample(&world, &mut scene, &mut graph);
     assert!(
         unblocked[0] > 0.0,
         "removing a blocker must light fog this frame: {unblocked:?}"
     );
-    graph.find_pass_mut::<ShadowProducer>().unwrap().clear_depth = 0.0;
+    blocker.store(0.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
     assert_eq!(
         sample(&world, &mut scene, &mut graph)[0],
         0.0,
@@ -1236,10 +1227,7 @@ fn smooth_case(local: bool) {
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
-    graph.add_pass(Box::new(ReadFog {
-        pipeline: pipeline(&device, &shader, "main"),
-        output: output.clone(),
-    }));
+    graph.add_pass(Box::new(ReadFog::new(pipeline(&device, &shader, "main"), output.clone())));
     graph.lock(1280, 720);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -1385,10 +1373,7 @@ fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
-    graph.add_pass(Box::new(ReadFog {
-        pipeline: pipeline(&device, &shader, "main"),
-        output: output.clone(),
-    }));
+    graph.add_pass(Box::new(ReadFog::new(pipeline(&device, &shader, "main"), output.clone())));
     graph.lock(1280, 720);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -1524,7 +1509,20 @@ fn bounded_volume_beyond_configured_range_is_not_clipped() {
 }
 
 /// Publishes the light the air holds, the same everywhere.
-struct EvenAirLight(wgpu::TextureView);
+struct EvenAirLight {
+    decls: Vec<PortDecl>,
+    port: Port<Texture>,
+    view: wgpu::TextureView,
+}
+
+#[derive(Clone, Copy)]
+struct EvenAirLightPorts(Port<Texture>);
+
+impl Ports for EvenAirLightPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self(io.publish("air_light", helio_frame_api::air_light::VOLUME))
+    }
+}
 
 const AIR_LIGHT: [f32; 3] = [0.25, 0.5, 1.0];
 
@@ -1553,7 +1551,12 @@ impl EvenAirLight {
             wgpu::util::TextureDataOrder::LayerMajor,
             bytemuck::cast_slice(&texel),
         );
-        Self(texture.create_view(&Default::default()))
+        let (decls, ports) = EvenAirLightPorts::declared(Vec::new());
+        Self {
+            decls,
+            port: ports.0,
+            view: texture.create_view(&Default::default()),
+        }
     }
 }
 
@@ -1561,11 +1564,11 @@ impl helio_core::RenderPass for EvenAirLight {
     fn name(&self) -> &'static str {
         "Even air light"
     }
-    fn writes(&self) -> &'static [&'static str] {
-        &[helio_frame_api::air_light::VOLUME]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
-    fn publish<'a>(&self, registry: &mut helio_core::ResourceRegistry<'a>) {
-        registry.write_texture_binding(helio_frame_api::air_light::VOLUME, &self.0, "test");
+    fn publish(&self, ports: &mut helio_core::PassIo<'_>) {
+        ports.publish_view(self.port, &self.view);
     }
     fn execute(&mut self, _: &mut helio_core::PassContext) -> helio_core::Result<()> {
         Ok(())
@@ -1613,17 +1616,14 @@ fn fog_under_an_even_light(extinction: f32, albedo: f32, anisotropy: f32) -> [f3
     let output = buffer(
         &device,
         &[0; 16],
-        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
     graph.add_pass(Box::new(EvenAirLight::new(&device, &queue)));
     graph.add_pass(Box::new(
-        VolumetricFogPass::new(&device).with_air_light(Some(helio_frame_api::air_light::VOLUME)),
+         VolumetricFogPass::new(&device),
     ));
-    graph.add_pass(Box::new(ReadFog {
-        pipeline: pipeline(&device, &shader, "main"),
-        output: output.clone(),
-    }));
+    graph.add_pass(Box::new(ReadFog::new(pipeline(&device, &shader, "main"), output.clone())));
     graph.lock(320, 180);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,

@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use helio_core::gpu_cache::GpuCache;
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl};
 use helio_core::shader::DeferredCompute;
-use helio_core::{BufferKey, PassContext, PrepareContext, RenderPass, Result as HelioResult};
-use helio_frame_api::rays::stream::{self, RayClass, Stream, Tracer, TracerId};
+use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_frame_api::rays::stream::{self, RayClass, Stream, StreamPorts, Tracer, TracerId};
 
 use crate::{FogGlobals, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
 
@@ -59,21 +60,19 @@ fn shader_source() -> String {
 
 /// One stream's rays through the fog.
 struct FogRaysPass {
-    stream: Stream,
+    decls: Vec<PortDecl>,
+    stream: StreamPorts,
+    /// The global rows and the local ones.
+    media: [Port<Buffer>; 2],
     list: DeferredCompute,
     trace: DeferredCompute,
     globals: wgpu::Buffer,
     listed: wgpu::Buffer,
     tracer: wgpu::Buffer,
-    /// Read where the scene has no buffer of a kind of row: one row of
-    /// nothing.
-    no_rows: wgpu::Buffer,
     clock: FogClock,
     /// Fog is not drawn in a parallel projection.
     seen: bool,
     cache: GpuCache,
-    reads: &'static [&'static str],
-    writes: &'static [&'static str],
 }
 
 impl FogRaysPass {
@@ -112,11 +111,11 @@ impl FogRaysPass {
                 mapped_at_creation: false,
             })
         };
-        let mut writes = vec![stream.hits];
-        writes.extend(stream.surfaces);
-        let mut reads = vec![stream.header, stream.rays];
-        reads.extend(&writes);
+        let mut io = Io::default();
         Self {
+            stream: stream.declare_tracer(&mut io),
+            media: [io.scene(GLOBAL_FOG_MEDIA), io.scene(LOCAL_FOG_MEDIA)],
+            decls: io.into_ports(),
             list: pipeline("list_rows"),
             trace: pipeline(match stream.class {
                 RayClass::Nearest => "trace_nearest",
@@ -133,17 +132,9 @@ impl FogRaysPass {
                 contents: bytemuck::bytes_of(&[id.0, 0, 0, 0]),
                 usage: wgpu::BufferUsages::UNIFORM,
             }),
-            no_rows: buffer(
-                "Fog rays no rows",
-                std::mem::size_of::<crate::LocalFogVolumeRow>() as u64,
-                wgpu::BufferUsages::STORAGE,
-            ),
             clock,
             seen: true,
             cache: GpuCache::new(),
-            reads: helio_frame_api::static_names(&reads),
-            writes: helio_frame_api::static_names(&writes),
-            stream: *stream,
         }
     }
 }
@@ -153,17 +144,8 @@ impl RenderPass for FogRaysPass {
         "FogRays"
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        self.reads
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        self.writes
-    }
-
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[GLOBAL_FOG_MEDIA.name(), LOCAL_FOG_MEDIA.name()];
-        LIST
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -176,30 +158,14 @@ impl RenderPass for FogRaysPass {
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         self.cache.end_frame();
-        let rows = |name| {
-            ctx.scene_buffers
-                .get(BufferKey::of(name))
-                .map(|handle| handle.buffer.clone())
-        };
-        let (global, local) = (rows(GLOBAL_FOG_MEDIA.name()), rows(LOCAL_FOG_MEDIA.name()));
-        if !self.seen || (global.is_none() && local.is_none()) {
+        if !self.seen || self.media.iter().all(|&rows| ctx.rows(rows).is_none()) {
             return Ok(());
         }
-        let global = global.unwrap_or_else(|| self.no_rows.clone());
-        let local = local.unwrap_or_else(|| self.no_rows.clone());
-        let named = |name| ctx.registry.buffer_binding(name).cloned();
-        let (Some(header), Some(rays), Some(hits)) = (
-            named(self.stream.header),
-            named(self.stream.rays),
-            named(self.stream.hits),
-        ) else {
-            return Ok(());
-        };
-        let surfaces = match self.stream.surfaces.map(named) {
-            Some(None) => return Ok(()),
-            Some(surfaces) => surfaces,
-            None => None,
-        };
+        let [global, local] = self.media.map(|rows| ctx.buffer(rows));
+        let [header, rays, hits] =
+            [self.stream.header, self.stream.rays, self.stream.hits].map(|rows| ctx.buffer(rows));
+        // An occlusion stream has none.
+        let surfaces = self.stream.surfaces.map(|rows| ctx.buffer(rows));
         let entry = |binding, buffer: &'_ wgpu::Buffer| (binding, buffer.clone());
         let media = [entry(5, &global), entry(6, &local), entry(7, &self.listed)];
         let mut traced = vec![

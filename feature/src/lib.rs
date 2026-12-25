@@ -34,13 +34,13 @@
 //! Runs after current-frame shadows on the graphics encoder. Optional scene
 //! lights/shadow atlas illuminate pass-owned SceneDB world media (the global and
 //! local media rows: the fog is the fog plugin's, not the post-process
-//! settings'). Publishes `fog_accum` and `fog_parameters` for compositing;
+//! settings'). Publishes the frame's medium (`media::GRID`) for compositing;
 //! while no row can hold a medium it does nothing and publishes nothing.
 //!
 //! # Owned resources
 //!
 //! The graph's texture pool is 2D-only, so the three 3D textures are owned here
-//! and handed to later passes via [`RenderPass::publish`].
+//! and handed to later passes through the `media_grid` port.
 
 #[cfg(feature = "gpu")]
 pub mod feature;
@@ -59,23 +59,22 @@ pub use feature::FogFeature;
 #[cfg(feature = "gpu")]
 pub use scene_rows::FogRowSources;
 
-/// The integrated medium and its parameters, published as the frame's
-/// participating media (`helio_frame_api::media`).
-#[cfg(feature = "gpu")]
-pub const FOG_ACCUM: &str = "fog_accum";
-#[cfg(feature = "gpu")]
-pub const FOG_PARAMETERS: &str = "fog_parameters";
-
 #[cfg(feature = "gpu")]
 use bytemuck::{Pod, Zeroable};
 #[cfg(feature = "gpu")]
-use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
 #[cfg(feature = "gpu")]
-use helio_frame_api::lighting::sky::{
-    SKY_FRAME, SKY_FRAME_BYTES, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_BYTES, SKY_TABLE_SNIPPET,
+use helio_core::{
+    Demands, PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
 };
 #[cfg(feature = "gpu")]
-use helio_frame_api::lighting::sun_transmittance::{self, SunTransmittance};
+use helio_frame_api::{air_light, media};
+#[cfg(feature = "gpu")]
+use helio_frame_api::lighting::sky::{
+    SKY_FRAME, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
+};
+#[cfg(feature = "gpu")]
+use helio_frame_api::lighting::sun_transmittance;
 
 pub mod components;
 pub use components::*;
@@ -268,8 +267,78 @@ pub const FOG_GLOBALS_BYTES: usize = std::mem::size_of::<FogGlobals>();
 #[cfg(feature = "gpu")]
 const SHADOW_MAP_BINDINGS: [u32; 5] = [4, 5, 6, 20, 21];
 
+/// What the pass reads and publishes. The shadow maps and the meshes' traced
+/// occluders are both declared; a pass uses whichever it was built for.
+#[cfg(feature = "gpu")]
+#[derive(Clone, Copy)]
+pub(crate) struct FogPorts {
+    lights: Port<Buffer>,
+    global_media: Port<Buffer>,
+    local_media: Port<Buffer>,
+    view_settings: Port<Buffer>,
+    shadow_atlas: Opt<Texture>,
+    static_shadow_atlas: Opt<Texture>,
+    shadow_transmittance: Port<Texture>,
+    shadow_matrices: Opt<Buffer>,
+    sun_shadow_maps: Port<Value<()>>,
+    sun_occlusion_maps: Port<Texture>,
+    sun_occlusion_frame: Port<Buffer>,
+    sun_occlusion_pages: Port<Buffer>,
+    /// The sun's transmittance a medium published (the clouds' shadow).
+    sun_transmittance_map: Port<Texture>,
+    sun_transmittance_frame: Port<Buffer>,
+    sky_frame: Port<Buffer>,
+    sky_table: Port<Buffer>,
+    /// The light the air holds; blank (nothing) without a publisher.
+    air_light: Port<Texture>,
+    occluders: helio_mesh_api::RayOccluderPorts,
+    /// The frame's integrated medium.
+    grid: Port<Value<media::MediaGrid>>,
+}
+
+#[cfg(feature = "gpu")]
+impl Ports for FogPorts {
+    fn declare(io: &mut Io) -> Self {
+        let lights = io.scene(helio_light_api::SCENE_LIGHTS);
+        let global_media = io.scene(GLOBAL_FOG_MEDIA);
+        let local_media = io.scene(LOCAL_FOG_MEDIA);
+        let view_settings = io.scene(VOLUMETRIC_FOG_SETTINGS);
+        let scene = helio_mesh_api::OccluderScene::declare(io);
+        Self {
+            lights,
+            global_media,
+            local_media,
+            view_settings,
+            shadow_atlas: io.maybe("shadow_atlas", helio_light_api::SHADOW_ATLAS),
+            static_shadow_atlas: io
+                .maybe("static_shadow_atlas", helio_light_api::STATIC_SHADOW_ATLAS),
+            shadow_transmittance: io
+                .optional("shadow_transmittance", helio_light_api::SHADOW_TRANSMITTANCE),
+            shadow_matrices: io.maybe("shadow_matrices", helio_light_api::SHADOW_MATRICES),
+            sun_shadow_maps: io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS),
+            sun_occlusion_maps: io
+                .optional("sun_occlusion_maps", helio_light_api::SUN_OCCLUSION_MAPS),
+            sun_occlusion_frame: io
+                .optional("sun_occlusion_frame", helio_light_api::SUN_OCCLUSION_FRAME),
+            sun_occlusion_pages: io
+                .optional("sun_occlusion_pages", helio_light_api::SUN_OCCLUSION_PAGES),
+            sun_transmittance_map: io
+                .optional("sun_transmittance_map", sun_transmittance::MAP),
+            sun_transmittance_frame: io
+                .optional("sun_transmittance_frame", sun_transmittance::FRAME),
+            sky_frame: io.optional("sky_frame", SKY_FRAME),
+            sky_table: io.optional("sky_table", SKY_TABLE),
+            air_light: io.optional("air_light", air_light::VOLUME),
+            occluders: helio_mesh_api::RayOccluderPorts::declare(io, scene),
+            grid: io.publish("media_grid", media::GRID),
+        }
+    }
+}
+
 #[cfg(feature = "gpu")]
 pub struct VolumetricFogPass {
+    decls: Vec<PortDecl>,
+    io: FogPorts,
     /// Whether this frame can contribute fog. The graph owns the pass even when
     /// the scene has no fog, so avoid dispatching the full froxel grid in that
     /// common case.
@@ -321,33 +390,11 @@ pub struct VolumetricFogPass {
     resolved_fog_buf: wgpu::Buffer,
     indirect_buf: wgpu::Buffer,
     clusters_buf: wgpu::Buffer,
-    fallback_global: wgpu::Buffer,
-    fallback_local: wgpu::Buffer,
     fallback_settings: wgpu::Buffer,
-    fallback_lights: wgpu::Buffer,
     fallback_shadow: wgpu::TextureView,
     /// Cleared to the far plane on first use: a zeroed depth reads as fully
     /// shadowed, which blacked out every fog light in graphs without atlases.
     fallback_shadow_cleared: bool,
-    /// Zeroed (the layer stores 1 - T): nothing translucent filters the light.
-    fallback_transmittance: wgpu::TextureView,
-    /// No terrain's sun occlusion: an empty atlas, a frame of none and an
-    /// empty page table.
-    fallback_sun_occlusion: (wgpu::TextureView, wgpu::Buffer, wgpu::Buffer),
-    /// The sun's transmittance a medium published when this pass was built
-    /// (the clouds' shadow), if any; and what stands in for none.
-    sun_transmittance: Option<SunTransmittance>,
-    fallback_sun_transmittance: (wgpu::TextureView, wgpu::Buffer),
-    /// No atmosphere: a zeroed sky frame, through which the sun arrives whole.
-    fallback_sky: wgpu::Buffer,
-    /// The same of its table, which nothing reads without an atmosphere.
-    fallback_sky_table: wgpu::Buffer,
-    /// The volume of the light the air holds that the graph gave this pass
-    /// (`helio_frame_api::air_light::request`), if any; and what stands in
-    /// for none.
-    air_light: Option<&'static str>,
-    no_air_light: wgpu::TextureView,
-
     /// Ping-ponged scattering grids: one is read as history while the other is
     /// written. Sampling and storing to one texture in a single dispatch is a
     /// data race, hence two.
@@ -440,23 +487,9 @@ impl VolumetricFogPass {
         self
     }
 
-    /// Lights the medium through the sun's transmittance `sun` published
-    /// (none: the sun reaches every froxel).
-    pub fn with_sun_transmittance(mut self, sun: Option<SunTransmittance>) -> Self {
-        self.sun_transmittance = sun;
-        self
-    }
-
     /// Tells `clock` how far the smoke has moved each frame.
     pub fn with_clock(mut self, clock: rays::FogClock) -> Self {
         self.clock = clock;
-        self
-    }
-
-    /// Lights the medium by the volume `air_light` too (none: by the lights
-    /// alone).
-    pub fn with_air_light(mut self, air_light: Option<&'static str>) -> Self {
-        self.air_light = air_light;
         self
     }
 
@@ -845,14 +878,6 @@ impl VolumetricFogPass {
                 mapped_at_creation: false,
             })
         };
-        let fallback_global = empty_storage(
-            "Fog Empty Global Media",
-            std::mem::size_of::<GlobalFogRow>() as u64,
-        );
-        let fallback_local = empty_storage(
-            "Fog Empty Local Media",
-            std::mem::size_of::<LocalFogVolumeRow>() as u64,
-        );
         let fallback_settings = empty_storage(
             "Fog Empty View Settings",
             std::mem::size_of::<VolumetricFogSettingsRow>() as u64,
@@ -870,12 +895,6 @@ impl VolumetricFogPass {
             usage: wgpu::BufferUsages::STORAGE
                 | wgpu::BufferUsages::INDIRECT
                 | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let fallback_lights = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Fog Empty Lights"),
-            size: LIGHT_ROW_BYTES,
-            usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
         let fallback_shadow = device
@@ -899,7 +918,10 @@ impl VolumetricFogPass {
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 ..Default::default()
             });
+        let (decls, io) = FogPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             occluders,
             active: true,
             global_media: Default::default(),
@@ -918,62 +940,11 @@ impl VolumetricFogPass {
             resolved_fog_buf,
             indirect_buf,
             clusters_buf,
-            fallback_global,
-            fallback_local,
             fallback_settings,
             active_media_buf,
             light_count: LightCountReadback::default(),
-            fallback_lights,
             fallback_shadow,
             fallback_shadow_cleared: false,
-            fallback_transmittance: clear_transmittance(device),
-            fallback_sun_occlusion: (
-                device
-                    .create_texture(&wgpu::TextureDescriptor {
-                        label: Some("Fog No Sun Occlusion"),
-                        size: wgpu::Extent3d {
-                            width: 1,
-                            height: 1,
-                            depth_or_array_layers: 1,
-                        },
-                        mip_level_count: 1,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: helio_light_api::SUN_OCCLUSION_FORMAT,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                        view_formats: &[],
-                        texture_binding_view_dimension: None,
-                    })
-                    .create_view(&Default::default()),
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Fog No Sun Occlusion Frame"),
-                    size: helio_light_api::SUN_OCCLUSION_FRAME_BYTES,
-                    usage: wgpu::BufferUsages::UNIFORM,
-                    mapped_at_creation: false,
-                }),
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Fog No Sun Occlusion Pages"),
-                    size: 16,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                }),
-            ),
-            sun_transmittance: None,
-            fallback_sun_transmittance: sun_transmittance::stand_in(device),
-            fallback_sky: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Fog No Sky"),
-                size: SKY_FRAME_BYTES,
-                usage: wgpu::BufferUsages::UNIFORM,
-                mapped_at_creation: false,
-            }),
-            fallback_sky_table: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Fog No Sky Table"),
-                size: SKY_TABLE_BYTES,
-                usage: wgpu::BufferUsages::UNIFORM,
-                mapped_at_creation: false,
-            }),
-            air_light: None,
-            no_air_light: helio_frame_api::air_light::stand_in(device),
             inject_pipeline,
             integrate_pipeline,
             inject_bgl,
@@ -1053,74 +1024,26 @@ fn orthographic(camera: &helio_core::GpuCameraUniforms) -> bool {
 
 #[cfg(feature = "gpu")]
 impl RenderPass for VolumetricFogPass {
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        &[helio_light_api::LIGHT_LIST]
-    }
-
     fn name(&self) -> &'static str {
         "VolumetricFogPass"
     }
 
-    fn writes(&self) -> &'static [&'static str] {
-        &[FOG_ACCUM, FOG_PARAMETERS]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        let mut reads = vec![
-            helio_light_api::SUN_OCCLUSION_MAPS,
-            helio_light_api::SUN_OCCLUSION_PAGES,
-            helio_light_api::SUN_OCCLUSION_FRAME,
-        ];
-        if let Some(sun) = self.sun_transmittance {
-            reads.extend([sun.map, sun.frame]);
-        }
-        reads.extend(self.air_light);
-        helio_frame_api::static_names(&reads)
-    }
-
-    fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
-        builder.read_optional(SKY_FRAME);
-        builder.read_optional(SKY_TABLE);
-        if let Some(air_light) = self.air_light {
-            builder.read_optional(air_light);
-        }
-        if self.occluders.is_some() {
-            helio_mesh_api::RayOccluders::declare(builder);
-            return;
-        }
-        builder.read_optional(helio_light_api::SHADOW_ATLAS);
-        builder.read_optional(helio_light_api::STATIC_SHADOW_ATLAS);
-        builder.read_optional(helio_light_api::SHADOW_TRANSMITTANCE);
-        builder.read_optional(helio_light_api::SHADOW_MATRICES);
-    }
-
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
+    fn publish(&self, ports: &mut PassIo<'_>) {
         if self.quiet {
             return;
         }
-        // The graph's pool is 2D-only, so this texture is pass-owned and handed
-        // over here rather than routed by name.
-        let view: &'a wgpu::TextureView = unsafe { std::mem::transmute(&self.integrated_view) };
-        frame.write_texture_view(
-            helio_core::ResourceKey::new(FOG_ACCUM),
-            view,
-            "VolumetricFogPass",
+        // The graph's pool is 2D-only, so this texture is pass-owned.
+        ports.publish(
+            self.io.grid,
+            media::MediaGrid {
+                grid: self.integrated_view.clone(),
+                parameters: self.fog_uniform_buf.clone(),
+            },
         );
-        let parameters: &'a wgpu::Buffer = unsafe { std::mem::transmute(&self.fog_uniform_buf) };
-        frame.write_buffer(
-            helio_core::ResourceKey::new(FOG_PARAMETERS),
-            parameters,
-            "VolumetricFogPass",
-        );
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
     }
 
     fn chain_transparent(&self) -> bool {
@@ -1136,23 +1059,24 @@ impl RenderPass for VolumetricFogPass {
     fn declare_frame_demands(
         &mut self,
         _ctx: &PrepareContext,
-        demands: &mut helio_core::FrameDemands,
+        demands: &mut Demands<'_>,
     ) {
         if let Some((reader, metres)) = &self.media_reach {
             reader.set(if self.quiet { 0.0 } else { *metres });
         }
         if !self.quiet && self.occluders.is_none() {
-            demands.demand(helio_light_api::SUN_SHADOW_MAPS);
+            demands.demand(self.io.sun_shadow_maps);
         }
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         let mut medium = false;
-        for (liveness, key) in [
-            (&mut self.global_media, GLOBAL_FOG_MEDIA.name()),
-            (&mut self.local_media, LOCAL_FOG_MEDIA.name()),
+        for (liveness, port) in [
+            (&mut self.global_media, self.io.global_media),
+            (&mut self.local_media, self.io.local_media),
         ] {
-            let rows = ctx.scene_buffers.get(helio_core::BufferKey::of(key));
+            let rows = ctx.rows(port);
+            let rows = rows.as_ref();
             liveness.update(ctx.device, ctx.queue, rows);
             medium |= rows.is_some_and(|handle| liveness.maybe_live(handle));
         }
@@ -1198,8 +1122,7 @@ impl RenderPass for VolumetricFogPass {
         // classify pass lists every active row, so per-froxel loops never
         // fall back to sweeping all rows, dead ones included.
         let light_rows = ctx
-            .scene_buffers
-            .get(helio_core::BufferKey::of(helio_light_api::LIGHT_LIST))
+            .rows(self.io.lights)
             .map_or(0, |lights| lights.buffer.size() / LIGHT_ROW_BYTES);
         let required = ACTIVE_MEDIA_HEADER_BYTES + light_rows.max(256) * 4;
         if self.active_media_buf.size() < required {
@@ -1275,82 +1198,33 @@ impl RenderPass for VolumetricFogPass {
             });
             self.fallback_shadow_cleared = true;
         }
-        let shadow_atlas = ctx
-            .registry
-            .get(helio_core::ResourceKey::new(helio_light_api::SHADOW_ATLAS))
+        let shadow_atlas = ctx.try_view(self.io.shadow_atlas);
+        let shadow_atlas = shadow_atlas.as_ref().unwrap_or(&self.fallback_shadow);
+        let static_shadow_atlas = ctx.try_view(self.io.static_shadow_atlas);
+        let static_shadow_atlas = static_shadow_atlas
+            .as_ref()
             .unwrap_or(&self.fallback_shadow);
-        let static_shadow_atlas = ctx
-            .registry
-            .get(helio_core::ResourceKey::new(
-                helio_light_api::STATIC_SHADOW_ATLAS,
-            ))
-            .unwrap_or(&self.fallback_shadow);
-        let transmittance = ctx
-            .registry
-            .get(helio_core::ResourceKey::new(
-                helio_light_api::SHADOW_TRANSMITTANCE,
-            ))
-            .unwrap_or(&self.fallback_transmittance);
-        let sun_occlusion = match (
-            ctx.registry
-                .texture_binding(helio_light_api::SUN_OCCLUSION_MAPS),
-            ctx.registry
-                .buffer_binding(helio_light_api::SUN_OCCLUSION_FRAME),
-            ctx.registry
-                .buffer_binding(helio_light_api::SUN_OCCLUSION_PAGES),
-        ) {
-            (Some(maps), Some(frame), Some(pages)) => (maps, frame, pages),
-            _ => (
-                &self.fallback_sun_occlusion.0,
-                &self.fallback_sun_occlusion.1,
-                &self.fallback_sun_occlusion.2,
-            ),
-        };
-        let cloud_shadow = self
-            .sun_transmittance
-            .and_then(|sun| {
-                ctx.registry
-                    .texture_binding(sun.map)
-                    .zip(ctx.registry.buffer_binding(sun.frame))
-            })
-            .unwrap_or((
-                &self.fallback_sun_transmittance.0,
-                &self.fallback_sun_transmittance.1,
-            ));
-
-        let sky_frame = ctx
-            .registry
-            .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(SKY_FRAME))
-            .unwrap_or(&self.fallback_sky);
-        let sky_table = ctx
-            .registry
-            .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(SKY_TABLE))
-            .unwrap_or(&self.fallback_sky_table);
-        let air_light = self
-            .air_light
-            .and_then(|volume| ctx.registry.texture_binding(volume))
-            .unwrap_or(&self.no_air_light);
+        // Unbound or unwritten inputs read the graph's blanks: nothing filters
+        // the light, no terrain occludes it, the sun arrives whole through a
+        // zeroed sky frame, the air holds no light.
+        let transmittance = ctx.view(self.io.shadow_transmittance);
+        let sun_occlusion_maps = ctx.view(self.io.sun_occlusion_maps);
+        let sun_occlusion_frame = ctx.buffer(self.io.sun_occlusion_frame);
+        let sun_occlusion_pages = ctx.buffer(self.io.sun_occlusion_pages);
+        let cloud_map = ctx.view(self.io.sun_transmittance_map);
+        let cloud_frame = ctx.buffer(self.io.sun_transmittance_frame);
+        let sky_frame = ctx.buffer(self.io.sky_frame);
+        let sky_table = ctx.buffer(self.io.sky_table);
+        let air_light = ctx.view(self.io.air_light);
 
         let camera_buf = ctx.camera;
-        let lights_buf = ctx
-            .scene_buffers
-            .get(helio_core::BufferKey::of(helio_light_api::LIGHT_LIST))
-            .map(|handle| &handle.buffer)
-            .unwrap_or(&self.fallback_lights);
-        let resolve_scene = |name, fallback| {
-            ctx.scene_buffers
-                .get(helio_core::BufferKey::of(name))
-                .map(|handle| &handle.buffer)
-                .unwrap_or(fallback)
-        };
-        let global_buf = resolve_scene(GLOBAL_FOG_MEDIA.name(), &self.fallback_global);
-        let local_buf = resolve_scene(LOCAL_FOG_MEDIA.name(), &self.fallback_local);
-        let settings_buf = resolve_scene("volumetric_fog_settings", &self.fallback_settings);
-        let shadow_matrices = ctx
-            .registry
-            .get::<helio_light_api::ShadowMatricesFrameData<'_>>(helio_light_api::shadow_matrices())
-            .map(|s| s.shadow_matrices)
-            .unwrap_or(ctx.camera);
+        let lights_buf = ctx.buffer(self.io.lights);
+        let global_buf = ctx.buffer(self.io.global_media);
+        let local_buf = ctx.buffer(self.io.local_media);
+        let settings_rows = ctx.rows(self.io.view_settings).map(|h| h.buffer);
+        let settings_buf = settings_rows.as_ref().unwrap_or(&self.fallback_settings);
+        let shadow_matrices = ctx.try_buffer(self.io.shadow_matrices);
+        let shadow_matrices = shadow_matrices.as_ref().unwrap_or(ctx.camera);
 
         // Swap the ping-pong: last frame's write target is this frame's history.
         self.write_idx ^= 1;
@@ -1375,13 +1249,13 @@ impl RenderPass for VolumetricFogPass {
                 != Some((
                     shadow_atlas,
                     static_shadow_atlas,
-                    transmittance,
-                    sun_occlusion.0,
-                    sun_occlusion.1,
-                    sun_occlusion.2,
-                    cloud_shadow.0,
-                    cloud_shadow.1,
-                    air_light,
+                    &transmittance,
+                    &sun_occlusion_maps,
+                    &sun_occlusion_frame,
+                    &sun_occlusion_pages,
+                    &cloud_map,
+                    &cloud_frame,
+                    &air_light,
                 ))
         {
             // Both sides are rebuilt together: each pins a fixed history/write
@@ -1393,12 +1267,12 @@ impl RenderPass for VolumetricFogPass {
                 static_shadow_atlas.clone(),
                 transmittance.clone(),
                 (
-                    sun_occlusion.0.clone(),
-                    sun_occlusion.1.clone(),
-                    sun_occlusion.2.clone(),
+                    sun_occlusion_maps.clone(),
+                    sun_occlusion_frame.clone(),
+                    sun_occlusion_pages.clone(),
                 ),
-                cloud_shadow.0.clone(),
-                cloud_shadow.1.clone(),
+                cloud_map.clone(),
+                cloud_frame.clone(),
                 air_light.clone(),
             ));
             self.integrate_g0_bg = None;
@@ -1428,7 +1302,7 @@ impl RenderPass for VolumetricFogPass {
                     (0, camera_buf),
                     (2, &self.globals_buf),
                     (12, &self.active_media_buf),
-                    (15, local_buf),
+                    (15, &local_buf),
                     (16, settings_buf),
                     (18, &self.resolved_fog_buf),
                 ],
@@ -1439,11 +1313,11 @@ impl RenderPass for VolumetricFogPass {
                 &[
                     (1, &self.fog_uniform_buf),
                     (2, &self.globals_buf),
-                    (3, lights_buf),
+                    (3, &lights_buf),
                     (12, &self.active_media_buf),
                     (13, &self.indirect_buf),
-                    (14, global_buf),
-                    (15, local_buf),
+                    (14, &global_buf),
+                    (15, &local_buf),
                 ],
             ));
         }
@@ -1496,27 +1370,27 @@ impl RenderPass for VolumetricFogPass {
                 },
                 wgpu::BindGroupEntry {
                     binding: 21,
-                    resource: wgpu::BindingResource::TextureView(transmittance),
+                    resource: wgpu::BindingResource::TextureView(&transmittance),
                 },
                 wgpu::BindGroupEntry {
                     binding: 22,
-                    resource: wgpu::BindingResource::TextureView(sun_occlusion.0),
+                    resource: wgpu::BindingResource::TextureView(&sun_occlusion_maps),
                 },
                 wgpu::BindGroupEntry {
                     binding: 23,
-                    resource: sun_occlusion.1.as_entire_binding(),
+                    resource: sun_occlusion_frame.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 26,
-                    resource: sun_occlusion.2.as_entire_binding(),
+                    resource: sun_occlusion_pages.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 24,
-                    resource: wgpu::BindingResource::TextureView(cloud_shadow.0),
+                    resource: wgpu::BindingResource::TextureView(&cloud_map),
                 },
                 wgpu::BindGroupEntry {
                     binding: 25,
-                    resource: cloud_shadow.1.as_entire_binding(),
+                    resource: cloud_frame.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 29,
@@ -1528,7 +1402,7 @@ impl RenderPass for VolumetricFogPass {
                 },
                 wgpu::BindGroupEntry {
                     binding: 27,
-                    resource: wgpu::BindingResource::TextureView(air_light),
+                    resource: wgpu::BindingResource::TextureView(&air_light),
                 },
                 wgpu::BindGroupEntry {
                     binding: 6,
@@ -1611,7 +1485,10 @@ impl RenderPass for VolumetricFogPass {
             return Ok(());
         };
 
-        let occluders = self.occluders.as_ref().map(|rays| rays.bind_group(ctx));
+        let occluders = self
+            .occluders
+            .as_ref()
+            .map(|rays| rays.bind_group(ctx, &self.io.occluders));
         let mut cmds = ctx.graphics_cmds();
 
         if let Some(query) = &self.timing_query {
@@ -1793,30 +1670,4 @@ mod light_bound_tests {
         let warning = light_cut_warning(FOG_MAX_FROXEL_LIGHTS + 1).expect("reported");
         assert!(warning.starts_with("WARNING:"), "{warning}");
     }
-}
-
-/// 1×1 zeroed transmittance array. The shadow pass stores 1 - T, so zero
-/// filters nothing when no shadow pass publishes a layer.
-#[cfg(feature = "gpu")]
-fn clear_transmittance(device: &wgpu::Device) -> wgpu::TextureView {
-    device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("Fog Fallback Transmittance"),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-        .create_view(&wgpu::TextureViewDescriptor {
-            dimension: Some(wgpu::TextureViewDimension::D2Array),
-            ..Default::default()
-        })
 }
