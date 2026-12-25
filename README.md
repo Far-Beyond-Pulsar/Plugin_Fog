@@ -1,6 +1,6 @@
 # Plugin_Fog
 
-Global and local fog media: their components, rows and the renderer feature that integrates them (volumetric fog).
+Global and local fog media: their components, rows and the renderer features that make them visible: volumetric fog, and ray fog, a medium seen only where light crosses it.
 
 `pulsar.fog` ("Fog") is a plugin of
 [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), the engine and editor that renders with
@@ -20,10 +20,11 @@ draw phases and api crates.
 | Crate | Path | What |
 |---|---|---|
 | `fog_plugin` | `./` (`src/`) | The plugin's root crate: the one place it registers everything it contributes (`src/runtime.rs`; `src/editor.rs` with the `editor` feature). Its integration tests are in `tests/`. |
-| `fog_component` | `component/` | Fog (pulsar.fog): the global fog and local fog volume components, their rows, their row join and the plugin's Helio feature set (volumetric fog and its composite) |
+| `fog_component` | `component/` | Fog (pulsar.fog): the global fog and local fog volume components, their rows, their row join and the plugin's Helio feature set (volumetric fog, ray fog) |
 | `fog_editor` | `editor/` | Fog (pulsar.fog): the editor crate -- the environment mixer's global fog and local fog volume entries |
 | `fog-examples` | `examples/` | The fog plugin's standalone hosts on Helio: the volumetric fog demo |
-| `helio-pass-volumetric-fog` | `feature/` | Helio pass: volumetric fog integration; Helio's media composite puts it over the scene |
+| `helio-pass-volumetric-fog` | `feature/` | Helio pass: volumetric fog integration; Helio's media composite puts it over the scene. How it works: `feature/README.md` |
+| `helio-pass-ray-fog` | `feature/ray/` | Helio pass: ray fog: sun shafts, spot light cones and local volumes, marched through the light |
 
 - **Ray fog** (`feature/ray`): selected ray fog volumes are outlined in the viewport
   (`fog.ray_volume_guides`). Where a graph publishes a coarse sun map (`impostors.fog_shadows`, off by default), the
@@ -60,8 +61,8 @@ only inside a Pulsar-Native checkout:
 ```bash
 git clone --recursive https://github.com/Far-Beyond-Pulsar/Pulsar-Native
 cd Pulsar-Native
-cargo check -p fog_component -p fog_editor -p fog_plugin --features fog_plugin/editor -p fog-examples -p helio-pass-volumetric-fog --tests
-cargo test -p fog_component -p fog_plugin -p helio-pass-volumetric-fog
+cargo check -p fog_component -p fog_editor -p fog_plugin --features fog_plugin/editor -p fog-examples -p helio-pass-volumetric-fog -p helio-pass-ray-fog --tests
+cargo test -p fog_component -p fog_plugin -p helio-pass-volumetric-fog -p helio-pass-ray-fog
 ```
 
 Suites that render real frames need a GPU; CI leaves them out by name
