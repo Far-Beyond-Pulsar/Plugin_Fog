@@ -5,6 +5,8 @@
 //!use shadow_atlas
 //!use shadow_lookup
 //!use shadow_visibility
+//!use coarse_sun_frame_row
+//!use coarse_sun_visibility
 //!use ray_fog_map_reach
 //!use ray_fog_light_reach
 //!use helio_foliage_wind

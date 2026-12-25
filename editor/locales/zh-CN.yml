@@ -1,0 +1,6 @@
+# fog plugin, level editor UI - zh-CN
+
+Fog.Label.GlobalFog: "全局雾"
+Fog.Label.LocalFogVolume: "局部雾体积"
+Fog.Label.RayFog: "光束雾"
+Fog.Label.RayFogVolume: "光束雾体积"

@@ -46,6 +46,11 @@ pub(crate) struct RayFogPorts {
     sun_occlusion_frame: Port<Buffer>,
     sun_occlusion_pages: Port<Buffer>,
     occluders: helio_mesh_api::RayOccluderPorts,
+    /// The casters traced instead of drawn into the sun's maps, as a coarse
+    /// map (`helio_light_api::COARSE_SUN_FRAME`); read only by a pass built
+    /// with it.
+    coarse_frame: Port<Buffer>,
+    coarse_map: Port<Buffer>,
     /// This node's layer of the frame's media.
     layer: Port<Value<media::MediaLayer>>,
     probe: Port<Value<RayFogProbe>>,
@@ -77,6 +82,8 @@ impl Ports for RayFogPorts {
             sun_occlusion_pages: io
                 .optional("sun_occlusion_pages", helio_light_api::SUN_OCCLUSION_PAGES),
             occluders: helio_mesh_api::RayOccluderPorts::declare(io, scene),
+            coarse_frame: io.optional("coarse_sun_frame", helio_light_api::COARSE_SUN_FRAME),
+            coarse_map: io.optional("coarse_sun_map", helio_light_api::COARSE_SUN_MAP),
             layer: io.entry("media_layer", media::LAYER),
             probe: io.offer("probe", RAY_FOG_PROBE),
         }
@@ -157,6 +164,25 @@ pub(crate) fn volume_warning(dropped: u64, rows_full: bool) -> Option<String> {
             if rows_full { format!(" {full}") } else { String::new() }
         )),
     }
+}
+
+/// Storage buffers the maps march binds with the coarse sun map: its own eight
+/// (seven and the shadow matrices) and the map's frame row and texels. More than
+/// wgpu's default limit of 8.
+pub(crate) const COARSE_STORAGE_BUFFERS: u32 = 10;
+
+/// Whether a device with `limits` can bind the coarse sun march.
+pub(crate) fn coarse_sun_fits(limits: &wgpu::Limits) -> bool {
+    limits.max_storage_buffers_per_shader_stage >= COARSE_STORAGE_BUFFERS
+}
+
+/// The Problems panel's line when the device cannot bind the coarse sun map.
+pub(crate) fn coarse_refused_warning(limit: u32) -> String {
+    format!(
+        "WARNING: ray fog ignores the coarse sun map on this GPU. It needs \
+         {COARSE_STORAGE_BUFFERS} storage buffers per shader stage and the device binds {limit}, \
+         so casters held only by that map cast no shaft in the ray fog."
+    )
 }
 
 /// The Problems panel's line when pixels were dropped as not a number.
@@ -267,6 +293,11 @@ const NO_MAPS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::shader::S
 const MAPPED_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
     "//!use ray_fog_light_reach",
     "../shaders/ray_fog_mapped.wgsl"
+);
+/// `light_reach` from the shadow maps and the coarse sun map.
+const COARSE_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use ray_fog_light_reach",
+    "../shaders/ray_fog_mapped_coarse.wgsl"
 );
 const RAYS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use ray_fog_light_reach", "../shaders/ray_fog_rays.wgsl");
@@ -402,6 +433,11 @@ pub struct RayFogPass {
     probe: RayFogProbe,
     settings: RayFogSettings,
     reach: LightReach,
+    /// The march reads the coarse sun map too (a maps march only).
+    coarse: bool,
+    /// The device's storage buffer limit where it refused the coarse sun march,
+    /// for [`coarse_refused_warning`].
+    coarse_refused: Option<u32>,
     /// The maps' readers' say in how far the sun's cascades reach.
     media_reach: Option<helio_light_api::MediaReach>,
 
@@ -559,6 +595,25 @@ impl RayFogPass {
         ]
     }
 
+    /// [`Self::march_snippets`] with the coarse sun map's lookup.
+    pub fn march_coarse_snippets() -> Vec<helio_core::shader::ShaderSnippet> {
+        let mut snippets: Vec<_> = Self::march_snippets()
+            .into_iter()
+            .map(|snippet| {
+                if snippet.marker == MAPPED_SNIPPET.marker {
+                    COARSE_SNIPPET
+                } else {
+                    snippet
+                }
+            })
+            .collect();
+        snippets.extend([
+            helio_light_api::COARSE_SUN_FRAME_SNIPPET,
+            helio_light_api::COARSE_SUN_SNIPPET,
+        ]);
+        snippets
+    }
+
     /// The snippets the march's shader reads on the ray-query path; with
     /// `sun_maps` ([`RayFogSettings::sun_maps`]), the shadow maps' lookup too.
     pub fn march_rt_snippets(sun_maps: bool) -> Vec<helio_core::shader::ShaderSnippet> {
@@ -588,7 +643,16 @@ impl RayFogPass {
 
     /// Its light is cut by the shadow maps the frame publishes.
     pub fn new(device: &wgpu::Device, settings: RayFogSettings) -> Self {
-        Self::build(device, settings, LightReach::Maps)
+        Self::build(device, settings, LightReach::Maps, false)
+    }
+
+    /// [`Self::new`], for a graph that publishes a coarse sun map
+    /// (`helio_light_api::CoarseSunPublished`): the sun's scattering is also
+    /// cut by the casters the map holds. A device that cannot bind the map
+    /// ([`coarse_sun_fits`]) gets [`Self::new`]'s march and a warning in
+    /// [`RenderPass::diagnostics`].
+    pub fn with_coarse_sun(device: &wgpu::Device, settings: RayFogSettings) -> Self {
+        Self::build(device, settings, LightReach::Maps, true)
     }
 
     /// Its light is cut by rays against the frame's meshes and the terrain's
@@ -603,10 +667,21 @@ impl RayFogPass {
                 helio_mesh_api::OccluderAlpha::OwnTable,
             )),
         };
-        Self::build(device, settings, reach)
+        Self::build(device, settings, reach, false)
     }
 
-    fn build(device: &wgpu::Device, settings: RayFogSettings, reach: LightReach) -> Self {
+    fn build(
+        device: &wgpu::Device,
+        settings: RayFogSettings,
+        reach: LightReach,
+        coarse: bool,
+    ) -> Self {
+        // Decided before any layout or pipeline is made: one over the limit is
+        // a validation error, not a result.
+        let limits = device.limits();
+        let coarse_refused = (coarse && !coarse_sun_fits(&limits))
+            .then_some(limits.max_storage_buffers_per_shader_stage);
+        let coarse = coarse && coarse_refused.is_none();
         let compute = wgpu::ShaderStages::COMPUTE;
         let ro = wgpu::BufferBindingType::Storage { read_only: true };
         let rw = wgpu::BufferBindingType::Storage { read_only: false };
@@ -639,7 +714,11 @@ impl RayFogPass {
                 device,
                 "Ray Fog March",
                 helio_core::include_wgsl!("../shaders/ray_fog_march.wgsl"),
-                &Self::march_snippets(),
+                &if coarse {
+                    Self::march_coarse_snippets()
+                } else {
+                    Self::march_snippets().to_vec()
+                },
             ),
             LightReach::Rays { .. } => helio_core::shader::module_with(
                 device,
@@ -679,6 +758,9 @@ impl RayFogPass {
                 texture_entry(20, compute, depth, d2_array),
                 sampler_entry(21, compute, wgpu::SamplerBindingType::Comparison),
             ]);
+        }
+        if coarse {
+            march_entries.extend([buffer_entry(23, compute, ro), buffer_entry(24, compute, ro)]);
         }
         let march_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Ray Fog March BGL"),
@@ -825,6 +907,8 @@ impl RayFogPass {
             probe: RayFogProbe::default(),
             settings,
             reach,
+            coarse,
+            coarse_refused,
             media_reach: None,
             noise_pipeline,
             noise_layout,
@@ -959,6 +1043,9 @@ impl RenderPass for RayFogPass {
         if maps {
             demands.demand(self.io.sun_shadow_maps);
         }
+        if self.coarse && !self.quiet {
+            demands.demand(self.io.coarse_frame);
+        }
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -985,6 +1072,9 @@ impl RenderPass for RayFogPass {
 
     fn diagnostics(&self) -> Option<String> {
         let lines: Vec<String> = [
+            self.coarse_refused
+                .filter(|_| !self.quiet)
+                .map(coarse_refused_warning),
             volume_warning(self.volumes_dropped, self.volume_rows_full),
             nonfinite_warning(self.nonfinite_pixels),
         ]
@@ -1182,6 +1272,15 @@ impl RenderPass for RayFogPass {
                 (19, atlas.as_ref().unwrap_or(&self.fallback_shadow)),
                 (20, static_atlas.as_ref().unwrap_or(&self.fallback_shadow)),
             ]);
+        }
+        let coarse = self.coarse.then(|| {
+            (
+                ctx.buffer(self.io.coarse_frame),
+                ctx.buffer(self.io.coarse_map),
+            )
+        });
+        if let Some((frame, map)) = &coarse {
+            reach_buffers.extend([(23, frame), (24, map)]);
         }
         let mut buffers = vec![
             (0, ctx.camera),

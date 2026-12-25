@@ -1,0 +1,6 @@
+# fog plugin, level editor UI - fr
+
+Fog.Label.GlobalFog: "Brouillard global"
+Fog.Label.LocalFogVolume: "Volume de brouillard local"
+Fog.Label.RayFog: "Brouillard à rayons"
+Fog.Label.RayFogVolume: "Volume de brouillard à rayons"
