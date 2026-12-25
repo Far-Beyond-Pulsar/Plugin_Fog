@@ -346,7 +346,7 @@ impl Rig {
                 graph.set_value(
                     column,
                     helio_core::RenderEnvironment {
-                        tlas: tlas.tlas().cloned(),
+                        tlas: tlas.shared(),
                         ..Default::default()
                     },
                 );
