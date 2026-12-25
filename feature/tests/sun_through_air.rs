@@ -165,7 +165,9 @@ fn column_of(
             usage,
         })
     };
-    let rows = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+    // COPY_SRC: the graph reads back which rows are live.
+    let rows =
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
     let projection = helio_core::depth::perspective(1.0, 16.0 / 9.0, 0.1);
     let data = GpuCameraUniforms::new(
         Mat4::IDENTITY,

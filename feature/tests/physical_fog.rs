@@ -124,17 +124,17 @@ fn gpu_numerics_thin_limit_dense_limit_history_and_cube_faces() {
     result[25] = vec4<f32>(ray_box(vec3<f32>(3,0,0),vec3<f32>(0,0,-1),vec3<f32>(-1,-1,-12),vec3<f32>(1,1,-8),100.0),0,0);
     var height: FogUniforms;
     height.fog_density = 0.1; height.fog_mode = 1u; height.fog_height_falloff = 0.5;
-    result[26] = vec4<f32>(global_optical_depth(height,FLAT,vec3<f32>(0,-10,0),vec3<f32>(0,1,0),20.0),
-        global_optical_depth(height,FLAT,vec3<f32>(0,10,0),vec3<f32>(0,-1,0),20.0),
-        global_optical_depth(height,FLAT,vec3<f32>(0,2,0),vec3<f32>(1,0,0),20.0),0.0);
+    result[26] = vec4<f32>(global_optical_depth(height,FLAT,vec3<f32>(0,-10,0),vec3<f32>(0,1,0),20.0,1u),
+        global_optical_depth(height,FLAT,vec3<f32>(0,10,0),vec3<f32>(0,-1,0),20.0,1u),
+        global_optical_depth(height,FLAT,vec3<f32>(0,2,0),vec3<f32>(1,0,0),20.0,1u),0.0);
     // The same profile over a planet, on its side: heights along +X there.
     let planet = vec4<f32>(0.0, -1000.0, 0.0, 1000.0);
-    result[28] = vec4<f32>(global_optical_depth(height,planet,vec3<f32>(990,-1000,0),vec3<f32>(1,0,0),20.0),
-        global_optical_depth(height,planet,vec3<f32>(1010,-1000,0),vec3<f32>(-1,0,0),20.0),
-        global_optical_depth(height,planet,vec3<f32>(1002,-1000,0),vec3<f32>(0,0,1),20.0),
+    result[28] = vec4<f32>(global_optical_depth(height,planet,vec3<f32>(990,-1000,0),vec3<f32>(1,0,0),20.0,1u),
+        global_optical_depth(height,planet,vec3<f32>(1010,-1000,0),vec3<f32>(-1,0,0),20.0,1u),
+        global_optical_depth(height,planet,vec3<f32>(1002,-1000,0),vec3<f32>(0,0,1),20.0,1u),
         density_at(vec3<f32>(1002,-1000,0),height,planet));
     height.fog_height_falloff = 0.0;
-    result[27] = vec4<f32>(global_optical_depth(height,FLAT,vec3<f32>(0,-10,0),vec3<f32>(0,1,0),20.0));
+    result[27] = vec4<f32>(global_optical_depth(height,FLAT,vec3<f32>(0,-10,0),vec3<f32>(0,1,0),20.0,1u));
 }
 "#
     );
@@ -150,12 +150,7 @@ fn gpu_numerics_thin_limit_dense_limit_history_and_cube_faces() {
         &[0; helio_pass_volumetric_fog::FOG_GLOBALS_BYTES],
         wgpu::BufferUsages::UNIFORM,
     );
-    let indices = buffer(&device, &[0; 1920], wgpu::BufferUsages::STORAGE);
-    let bg = group(
-        &device,
-        &pipeline,
-        &[(2, &globals), (12, &indices), (20, &output)],
-    );
+    let bg = group(&device, &pipeline, &[(2, &globals), (20, &output)]);
     let mut encoder = device.create_command_encoder(&Default::default());
     run(
         &mut CommandRecorder::from_encoder(&mut encoder),
@@ -407,7 +402,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     let b = fog_medium_at(vec3<f32>(4,0,-10), -1000000.0);
     probes[0] = vec4<f32>(a.albedo, a.extinction);
     probes[1] = vec4<f32>(a.emissive, b.extinction);
-    probes[2] = vec4<f32>(medium_transmittance(vec3<f32>(0), vec3<f32>(0,0,-1), 20.0), vec3<f32>(media_list.grid));
+    probes[2] = vec4<f32>(exp(-medium_depth(vec3<f32>(0), vec3<f32>(0,0,-1), 20.0)), vec3<f32>(media_list.grid));
     probes[3] = vec4<f32>(fog.fog_max_distance, f32(media_list.history_compatible), f32(media_list.has_medium), f32(media_list.light_samples));
 }
 "#
@@ -615,6 +610,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
     let points = array<vec3<f32>,6>(vec3<f32>(2,0,0),vec3<f32>(-2,0,0),vec3<f32>(0,2,0),vec3<f32>(0,-2,0),vec3<f32>(0,0,2),vec3<f32>(0,0,-2));
     for (var i = 0u; i < 6u; i++) {
         let p = points[i];
+        look_around(p, vec3<f32>(1.0), 0.0);
         probes[i] = vec4<f32>(shaft_visibility(0u,p).x,inscatter_from_light(0u,p,normalize(p),0.0).x,
             inscatter_from_light(1u,p,normalize(p),0.0).x,inscatter_from_light(2u,p,normalize(p),0.0).x);
     }
@@ -1302,9 +1298,12 @@ fn smooth_case(local: bool) {
         );
         for z in 1..delta.len().saturating_sub(1) {
             let mean = 0.5 * (delta[z - 1] + delta[z + 1]);
-            // Below ~4e-3 the increment is a few ulps of the half-float running sum.
+            // Each increment is off by up to one step of the half-float running
+            // sum: below ten of those its roughness is the format's.
+            let steps = 10.0 * (col[(z + 1) * 4].log2().floor() - 10.0).exp2();
+            let judged = steps.max(4e-3);
             // The volume has hard faces; only judge slices wholly inside it.
-            if delta[z - 1] > 4e-3 && delta[z] > 4e-3 && delta[z + 1] > 4e-3 {
+            if delta[z - 1] > judged && delta[z] > judged && delta[z + 1] > judged {
                 let rough = (delta[z] - mean).abs() / delta[z];
                 if rough > worst {
                     worst = rough;

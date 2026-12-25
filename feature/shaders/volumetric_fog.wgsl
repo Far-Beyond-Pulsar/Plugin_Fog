@@ -464,7 +464,7 @@ fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     return m;
 }
 
-fn global_optical_depth(config: FogUniforms, planet: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
+fn global_optical_depth(config: FogUniforms, planet: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) -> f32 {
     if config.fog_mode == 0u { return max(config.fog_density, 0.0) * distance; }
     if config.fog_mode != 2u {
         // Integrate the exponential height profile analytically. Order the
@@ -481,22 +481,18 @@ fn global_optical_depth(config: FogUniforms, planet: vec4<f32>, p: vec3<f32>, di
         let start = exp(-max(low + below * slope - config.fog_height, 0.0) * falloff);
         return max(config.fog_density, 0.0) * (below + start * segment_integral(falloff * slope, distance - below));
     }
-    let count = max(media_list.light_samples, 1u);
-    let step = distance / f32(count);
+    let step = distance / f32(steps);
     var tau = 0.0;
-    for (var i = 0u; i < count; i++) {
+    for (var i = 0u; i < steps; i++) {
         tau += density_at(p + dir * ((f32(i) + 0.5) * step), config, planet) * step;
     }
     return tau;
 }
 
-fn medium_transmittance(p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
+/// The local media's optical depth from `p` along `dir`, `steps` samples of
+/// each where it has no closed form.
+fn local_media_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) -> f32 {
     var tau = 0.0;
-    for (var i = 0u; i < global_count(); i++) {
-        let m = global_media[global_index(i)];
-        if world_medium_active(m) { tau += global_optical_depth(world_config(m), m.planet, p, dir, distance); }
-    }
-    let count = max(media_list.light_samples, 1u);
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
         if !local_medium_active(v) { continue; }
@@ -505,16 +501,27 @@ fn medium_transmittance(p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
         if length <= 0.0 { continue; }
         let config = world_config(v.medium);
         if v.edge_fade <= 0.0 {
-            tau += global_optical_depth(config, v.medium.planet, p + dir * segment.x, dir, length);
+            tau += global_optical_depth(config, v.medium.planet, p + dir * segment.x, dir, length, steps);
         } else {
-            let step = length / f32(count);
-            for (var j = 0u; j < count; j++) {
+            let step = length / f32(steps);
+            for (var j = 0u; j < steps; j++) {
                 let q = p + dir * (segment.x + (f32(j) + 0.5) * step);
                 tau += density_at(q, config, v.medium.planet) * local_shape(q, v) * step;
             }
         }
     }
-    return exp(-min(tau, 80.0));
+    return tau;
+}
+
+/// Every medium's optical depth from `p` along `dir`, the way of a light.
+fn medium_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
+    let steps = max(media_list.light_samples, 1u);
+    var tau = local_media_depth(p, dir, distance, steps);
+    for (var i = 0u; i < global_count(); i++) {
+        let m = global_media[global_index(i)];
+        if world_medium_active(m) { tau += global_optical_depth(world_config(m), m.planet, p, dir, distance, steps); }
+    }
+    return min(tau, 80.0);
 }
 
 // ── Froxel <-> world ────────────────────────────────────────────────────────
@@ -667,30 +674,124 @@ fn shaft_visibility_averaged(light_idx: u32, p: vec3<f32>) -> vec3<f32> {
     return sum / f32(sample_tap_count);
 }
 
-/// Multiple-scattering approximation (Wrenninge, "Art-directable multiple
-/// scattering"; used for production clouds and fog, e.g. Hillaire 2015/2020):
-/// octave n contributes a^n * T^(b^n) * phase(g * c^n), so light that has been
-/// scattered several times still reaches the interior of a dense medium, with a
-/// softer, less forward-peaked lobe. Single scattering alone leaves any thick
-/// self-shadowed volume black at its core. a = b = c = 0.5 conserves energy
-/// (a <= b); the sum is normalised so an unshadowed point (T = 1) keeps its
-/// single-scattering brightness.
-const MS_OCTAVES: u32 = 4u;
-fn multiple_scattering(transmittance: f32, cos_theta: f32, g: f32) -> f32 {
-    let ln_t = log(max(transmittance, 1e-30));
-    var sum = 0.0;
-    var norm = 0.0;
-    var a = 1.0;
-    var b = 1.0;
-    var c = 1.0;
-    for (var n = 0u; n < MS_OCTAVES; n++) {
-        sum += a * exp(ln_t * b) * helio_hg_phase(cos_theta, g * c);
-        norm += a;
-        a *= 0.5;
-        b *= 0.5;
-        c *= 0.5;
+// ── Light that scatters more than once ──────────────────────────────────────
+//
+// Light scattered at a point either leaves the medium or meets it again, and
+// what it meets scatters the share `albedo` of it: with `again` the share that
+// does both, all orders after the first sum to again / (1 - again). A forward
+// phase function turns light little, so for those orders the medium counts as
+// the thinner, more absorbing one that turns it fully (the similarity
+// relation, van de Hulst 1980): extinction (1 - albedo g), albedo
+// albedo (1 - g) / (1 - albedo g). Against path traced boxes and layers in the
+// sun, and balls around a lamp, it is typically a fifth off
+// (`tests/scattered_light.rs`).
+
+const AROUND_WAYS: u32 = 4u;
+const AROUND_STEPS: u32 = 4u;
+
+/// What the medium around a froxel makes of the light in it.
+struct Around {
+    /// The medium's optical depth each `around_way` out of it.
+    depths: array<f32, AROUND_WAYS>,
+    /// The medium as the later orders see it: its extinction, of its own, and
+    /// the shares of it that scatter and absorb.
+    turned: vec3<f32>,
+    scatters: vec3<f32>,
+    absorbs: vec3<f32>,
+    /// `later_orders` of the whole medium.
+    more: vec3<f32>,
+    /// The share of an even light around the medium that the froxel gets.
+    outside: vec3<f32>,
+}
+var<private> around: Around;
+
+/// A tetrahedron's directions.
+fn around_way(k: u32) -> vec3<f32> {
+    return vec3<f32>(select(1.0, -1.0, k >= 2u), select(1.0, -1.0, k == 1u || k == 2u),
+        select(1.0, -1.0, k == 1u || k == 3u)) * 0.57735027;
+}
+
+/// The mean of `exp(-t)` over `t` from 0 to `2 depth`: the light left on
+/// average around a point `depth` in.
+fn mean_let_through(depth: vec3<f32>) -> vec3<f32> {
+    let twice = max(2.0 * depth, vec3<f32>(1e-3));
+    return (1.0 - exp(-twice)) / twice;
+}
+
+/// The light of every order after the first, of the light that scatters once,
+/// where that light reaches `within` (an optical depth, as later orders see
+/// it) around the froxel.
+fn later_orders(within: vec3<f32>) -> vec3<f32> {
+    var leaves = vec3<f32>(0.0);
+    for (var k = 0u; k < AROUND_WAYS; k++) {
+        leaves += mean_let_through(min(around.depths[k] * around.turned, within)) / f32(AROUND_WAYS);
     }
-    return sum / norm;
+    return around.scatters * (1.0 - leaves) / (around.absorbs + around.scatters * leaves);
+}
+
+/// `depths`: the medium's optical depth each `around_way` out of it;
+/// `entered`: of these, what an even light outside comes in through.
+fn set_around(depths: array<f32, AROUND_WAYS>, entered: array<f32, AROUND_WAYS>, albedo: vec3<f32>, g: f32) {
+    around.depths = depths;
+    around.turned = 1.0 - albedo * g;
+    around.scatters = albedo * (1.0 - g) / around.turned;
+    around.absorbs = max(1.0 - albedo, vec3<f32>(0.0)) / around.turned;
+    around.more = later_orders(vec3<f32>(1e6));
+    // Above 0, so its share is finite where nothing absorbs.
+    var reached = vec3<f32>(0.0);
+    for (var k = 0u; k < AROUND_WAYS; k++) {
+        reached += exp(-min(entered[k] * around.turned, vec3<f32>(80.0))) / f32(AROUND_WAYS);
+    }
+    around.outside = reached / (around.absorbs + around.scatters * reached);
+}
+
+/// Measures the media around `p` for the light the froxel scatters.
+fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32) {
+    var depths: array<f32, AROUND_WAYS>;
+    var entered: array<f32, AROUND_WAYS>;
+    for (var k = 0u; k < AROUND_WAYS; k++) {
+        let way = around_way(k);
+        let bounded = local_media_depth(p, way, media_list.light_max_distance, AROUND_STEPS);
+        depths[k] = bounded;
+        entered[k] = bounded;
+    }
+    for (var i = 0u; i < global_count(); i++) {
+        let m = global_media[global_index(i)];
+        if !world_medium_active(m) { continue; }
+        let config = world_config(m);
+        // A medium with no top has no outside: the even light is what it holds.
+        let has_top = config.fog_mode != FOG_MODE_UNIFORM && config.fog_height_falloff > 0.0;
+        let up = medium_up(p, m.planet);
+        for (var k = 0u; k < AROUND_WAYS; k++) {
+            // Upwards, whichever way it points: what of the medium lies below
+            // ends at a ground not known here.
+            let way = around_way(k);
+            let upwards = way - 2.0 * min(dot(way, up), 0.0) * up;
+            let depth = global_optical_depth(config, m.planet, p, upwards, media_list.light_max_distance, AROUND_STEPS);
+            depths[k] += depth;
+            if has_top { entered[k] += depth; }
+        }
+    }
+    set_around(depths, entered, albedo, g);
+}
+
+/// What a medium scatters toward the eye of a light `depth` into it, for each
+/// unit of the light and of what the medium scatters. `lamp`: a light in or
+/// near the medium, not one that shines on all of it.
+fn scattered(depth: f32, cos_theta: f32, g: f32, lamp: bool) -> vec3<f32> {
+    let straight = exp(-depth);
+    let turned = depth * around.turned;
+    var more: vec3<f32>;
+    if lamp {
+        // Its light keeps to a ball about it, and thins as it wanders there.
+        more = later_orders(2.0 * turned) * exp(-0.5 * sqrt(3.0 * around.absorbs) * turned);
+    } else {
+        more = around.more * mean_let_through(turned);
+    }
+    // Once; a little turned on the way in; from all sides.
+    return straight * helio_hg_phase(cos_theta, g)
+        + max(exp(-turned) - straight, vec3<f32>(0.0)) * helio_hg_phase(cos_theta, g * g)
+        + more / (4.0 * HELIO_PI);
 }
 
 fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisotropy: f32) -> vec3<f32> {
@@ -767,11 +868,12 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
     if shadow_strength > 0.0 && atten > 0.0 { vis = mix(vec3<f32>(1.0), shaft_visibility_averaged(light_idx, p), shadow_strength); }
     if all(vis <= vec3<f32>(0.0)) || atten <= 0.0 { return vec3<f32>(0); }
     // Single scattering: the plain phase, and no shadow of the medium on itself.
-    var scatter: f32;
+    var scatter: vec3<f32>;
     if single {
-        scatter = helio_hg_phase(cos_theta, g);
+        scatter = vec3<f32>(helio_hg_phase(cos_theta, g));
     } else {
-        scatter = multiple_scattering(medium_transmittance(eval_pos, to_light, shadow_distance), cos_theta, g);
+        scatter = scattered(medium_depth(eval_pos, to_light, shadow_distance), cos_theta, g,
+            light.light_type != LIGHT_DIRECTIONAL);
     }
 
     let radiance = light.color_intensity.rgb * light.color_intensity.w * sun_air(light, p, to_light);
@@ -980,6 +1082,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let by_lights = max(scatters - sky_lit, vec3<f32>(0.0));
     if any(by_lights > scatters * 1e-4) {
         var radiance = vec3<f32>(0.0);
+        let single = media_list.single_scattering != 0u;
+        if !single { look_around(p, medium.albedo, clamp(medium.anisotropy, -0.95, 0.95)); }
         let cluster = cluster_index(gid / vec3<u32>(8, 8, 4));
         let count = clusters[cluster].count;
         let overflow = count > 64u;
@@ -991,7 +1095,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         // What arrives from all sides, whatever the phase function.
         if media_list.ambient_off == 0u {
-            radiance += air_light_at(air_light, linear_samp, uv, view_depth);
+            radiance += air_light_at(air_light, linear_samp, uv, view_depth)
+                * select(around.outside, vec3<f32>(1.0), single);
         }
         scattering = radiance * by_lights;
     }
