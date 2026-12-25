@@ -1,0 +1,6 @@
+# fog plugin, level editor UI - ja
+
+Fog.Label.GlobalFog: "グローバルフォグ"
+Fog.Label.LocalFogVolume: "ローカルフォグボリューム"
+Fog.Label.RayFog: "レイフォグ"
+Fog.Label.RayFogVolume: "レイフォグボリューム"

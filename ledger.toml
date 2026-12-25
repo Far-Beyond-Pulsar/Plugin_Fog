@@ -204,7 +204,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-volumetric-fog"
 in_default_graph = false
-reads = ["global_fog_media", "local_fog_media", "scene_lights"]
+reads = ["global_fog_media", "local_fog_media", "scene_lights", "volumetric_fog_settings"]
 owner = "helio-presets (mapping); helio-pass-volumetric-fog (algorithm)"
 disposition = "keep: reads the fog's media rows, derived from authored components (Phase 4); no post-process input since fog left post (p17)"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
@@ -214,7 +214,7 @@ status = "verified"
 [[buffer]]
 key = "volumetric_fog_settings"
 producers = ["VolumetricFogSettingsComponent"]
-consumers = []
+consumers = ["helio-pass-volumetric-fog"]
 owner = "volumetric-fog pass type; writer not identified"
 disposition = "outside the engine (Phase 4): no authored source; the pass uses its defaults"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"

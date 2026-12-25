@@ -25,6 +25,11 @@ draw phases and api crates.
 | `fog-examples` | `examples/` | The fog plugin's standalone hosts on Helio: the volumetric fog demo |
 | `helio-pass-volumetric-fog` | `feature/` | Helio pass: volumetric fog integration; Helio's media composite puts it over the scene |
 
+- **Ray fog** (`feature/ray`): selected ray fog volumes are outlined in the viewport
+  (`fog.ray_volume_guides`). Where a graph publishes a coarse sun map (`impostors.fog_shadows`, off by default), the
+  march that reads the shadow maps is also shadowed by the traced distant trees; the ray-query march is unchanged.
+  On a GPU binding fewer than 10 storage buffers per stage the map is left out and the Problems panel says so.
+  Both are new and not yet verified by a build or run.
 - **Root crate** `fog_plugin`: the only crate that registers anything (the
   component classes, their scene rows, the Helio feature; with `editor`, the
   environment mixer's fog entries). A game links it without `editor`; the

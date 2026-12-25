@@ -1,11 +1,20 @@
 //! What the fog plugin registers for the editor (the `editor` feature): its
-//! environment mixer entries.
+//! environment mixer entries and its ray fog volumes' viewport wireframes.
 
+use engine_backend::subsystems::render::EditorLinesRegistration;
 use fog_editor::{labels, level_editor};
 use ui_level_editor::extend::{CreateEntry, EnvironmentListing};
 
 /// Everything the plugin registers for the editor.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // ── Viewport ────────────────────────────────────────────────────────────
+
+    p.add(EditorLinesRegistration {
+        origin: p.origin(),
+        name: "fog.ray_volume_guides",
+        new: |_| Box::new(fog_editor::volume_guides::VolumeGuides::default()),
+    });
+
     // ── Environment mixer ───────────────────────────────────────────────────
 
     p.add(CreateEntry {

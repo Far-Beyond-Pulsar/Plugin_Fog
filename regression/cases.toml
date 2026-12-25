@@ -30,6 +30,23 @@ id = "off_identical"
 prefix = "[stats] ray_fog_off_identical "
 
 [[case]]
+name = "ray_fog_quiet_identical"
+gate = false
+guards = """
+Ray fog on with no ray fog in the world changes nothing: the frame is the one of a graph built
+without the feature (1 = pixel-identical). A black or cleared picture is the fault of
+Plugin_Fog#14: with both fogs quiet the finished picture's texture was reused and cleared."""
+exe = "ray_fog_probe"
+package = "fog-examples"
+timeout_s = 600
+env = { OUT = "{out}", IDENTICAL = "1", QUIET = "1", CASE = "canopy", W = "640", H = "360", FRAMES = "20" }
+
+[[case.metric]]
+type = "log"
+id = "off_identical"
+prefix = "[stats] ray_fog_off_identical "
+
+[[case]]
 name = "ray_fog_canopy_baseline"
 guards = """
 The canopy with ray fog off: the picture the shafts are added to. Moves when the sun's

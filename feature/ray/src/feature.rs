@@ -51,8 +51,16 @@ impl Feature for RayFogFeature {
                         return Ok(());
                     }
                     let ray_queries = helio_feature_api::ray_queries_supported(build.env);
+                    // The graph publishes a coarse map of the casters traced
+                    // instead of drawn into the sun's maps. Rays meet them.
+                    let coarse = build
+                        .env
+                        .shared_existing::<helio_light_api::CoarseSunPublished>()
+                        .is_some();
                     let mut pass = if settings.marches_with_rays(ray_queries) {
                         RayFogPass::traced(build.env.device, build.env.queue, settings)
+                    } else if coarse {
+                        RayFogPass::with_coarse_sun(build.env.device, settings)
                     } else {
                         RayFogPass::new(build.env.device, settings)
                     };

@@ -1,0 +1,6 @@
+# fog plugin, level editor UI - es
+
+Fog.Label.GlobalFog: "Niebla global"
+Fog.Label.LocalFogVolume: "Volumen de niebla local"
+Fog.Label.RayFog: "Niebla de rayos"
+Fog.Label.RayFogVolume: "Volumen de niebla de rayos"

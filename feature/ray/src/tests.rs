@@ -260,6 +260,53 @@ fn the_shaders_validate() {
     validates(NOISE_SHADER, &[]);
 }
 
+/// With a coarse sun map in the graph the maps march reads it too, and only
+/// then: without one the march is the same as it was.
+#[test]
+fn the_coarse_sun_march_validates_and_only_it_binds_the_map() {
+    validates(MARCH_SHADER, &RayFogPass::march_coarse_snippets());
+    let march = |snippets: &[helio_core::shader::ShaderSnippet]| {
+        helio_core::shader::resolve_with(MARCH_SHADER, snippets).into_owned()
+    };
+    let plain = march(&RayFogPass::march_snippets());
+    assert!(!plain.contains("var<storage, read> coarse_sun_map"));
+    let coarse = march(&RayFogPass::march_coarse_snippets());
+    assert!(coarse.contains("var<storage, read> coarse_sun_map"));
+    assert!(coarse.contains("coarse_sun_visibility(light.shadow_index, p"));
+}
+
+/// The coarse march binds more storage buffers than wgpu's default limit, so a
+/// device capped there takes the march without the map and says so.
+#[test]
+fn the_coarse_sun_march_is_chosen_only_within_the_storage_buffer_limit() {
+    use crate::pass::{coarse_refused_warning, coarse_sun_fits, COARSE_STORAGE_BUFFERS};
+    let storage_buffers = |snippets: &[helio_core::shader::ShaderSnippet]| {
+        let resolved = helio_core::shader::resolve_with(MARCH_SHADER, snippets);
+        let module = naga::front::wgsl::parse_str(resolved.as_ref()).expect("parses");
+        module
+            .global_variables
+            .iter()
+            .filter(|(_, v)| matches!(v.space, naga::AddressSpace::Storage { .. }))
+            .count() as u32
+    };
+    let capped = wgpu::Limits::default();
+    assert_eq!(capped.max_storage_buffers_per_shader_stage, 8);
+    assert!(storage_buffers(&RayFogPass::march_snippets()) <= 8);
+    assert_eq!(
+        storage_buffers(&RayFogPass::march_coarse_snippets()),
+        COARSE_STORAGE_BUFFERS
+    );
+
+    let at = |limit| wgpu::Limits {
+        max_storage_buffers_per_shader_stage: limit,
+        ..wgpu::Limits::default()
+    };
+    assert!(!coarse_sun_fits(&capped));
+    assert!(!coarse_sun_fits(&at(COARSE_STORAGE_BUFFERS - 1)));
+    assert!(coarse_sun_fits(&at(COARSE_STORAGE_BUFFERS)));
+    assert!(coarse_refused_warning(8).starts_with("WARNING: "));
+}
+
 #[test]
 fn the_traced_march_validates_on_both_binding_tiers() {
     for mode in [

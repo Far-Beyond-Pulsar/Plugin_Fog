@@ -85,7 +85,7 @@ fn build(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, size: (u32, u32), c
         lamp = Some((spawn_light(world, spot), spot));
     }
 
-    if matches!(case, "canopy") {
+    if matches!(case, "canopy") && !env_flag("QUIET") {
         let e = world.spawn();
         world.insert(e, RayFogComponent::from(RayFogRow { enabled: 1, active: 1, view_id: u32::MAX, density: env_f32("DENSITY", 0.1), height_falloff: env_f32("FALLOFF", 0.5), ..Default::default() }));
     }
@@ -161,11 +161,13 @@ fn main() {
     );
     std::fs::create_dir_all(&out).ok();
     if env_flag("IDENTICAL") {
-        // The feature absent against the feature present with the setting off: one picture.
+        // The feature absent against the feature present with the setting off (`QUIET`: on, with no
+        // ray fog in the world): one picture.
+        let quiet = env_flag("QUIET");
         let a = format!("{out}/a.png");
         let b = format!("{out}/b.png");
         for (path, feature) in [(&a, false), (&b, true)] {
-            let mut built = build(device.clone(), queue.clone(), size, &case, false, feature);
+            let mut built = build(device.clone(), queue.clone(), size, &case, quiet && feature, feature);
             capture_png(&built.scene_db, &mut built.renderer, &device, &queue, &camera, size, frames, path);
         }
         let same = image::open(&a).unwrap().to_rgba8().as_raw() == image::open(&b).unwrap().to_rgba8().as_raw();
