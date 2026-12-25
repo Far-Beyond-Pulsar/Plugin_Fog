@@ -21,6 +21,7 @@ fn field(state: &LevelEditorState, id: &str, name: &str) -> f64 {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // A level file outside any project.
 fn ray_fog_entries_create_defaults_edit_live_and_survive_a_save() {
     for (entry, class) in [
         ("environment_ray_fog", "RayFogComponent"),
