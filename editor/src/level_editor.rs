@@ -41,7 +41,9 @@ pub fn add_ray_fog(state: &mut LevelEditorState) -> CommandResult {
         "Ray Fog",
         ObjectType::Empty,
         Transform::default(),
-        vec![TypedComponent::new(fog_component::RayFogComponent::default())],
+        vec![TypedComponent::new(
+            fog_component::RayFogComponent::default(),
+        )],
     )
 }
 

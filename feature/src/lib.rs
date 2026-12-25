@@ -68,13 +68,11 @@ use helio_core::{
     Demands, PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
 };
 #[cfg(feature = "gpu")]
-use helio_frame_api::{air_light, media};
-#[cfg(feature = "gpu")]
-use helio_frame_api::lighting::sky::{
-    SKY_FRAME, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET,
-};
+use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET, SKY_TABLE, SKY_TABLE_SNIPPET};
 #[cfg(feature = "gpu")]
 use helio_frame_api::lighting::sun_transmittance;
+#[cfg(feature = "gpu")]
+use helio_frame_api::{air_light, media};
 
 pub mod components;
 pub use components::*;
@@ -312,8 +310,10 @@ impl Ports for FogPorts {
             shadow_atlas: io.maybe("shadow_atlas", helio_light_api::SHADOW_ATLAS),
             static_shadow_atlas: io
                 .maybe("static_shadow_atlas", helio_light_api::STATIC_SHADOW_ATLAS),
-            shadow_transmittance: io
-                .optional("shadow_transmittance", helio_light_api::SHADOW_TRANSMITTANCE),
+            shadow_transmittance: io.optional(
+                "shadow_transmittance",
+                helio_light_api::SHADOW_TRANSMITTANCE,
+            ),
             shadow_matrices: io.maybe("shadow_matrices", helio_light_api::SHADOW_MATRICES),
             sun_shadow_maps: io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS),
             sun_occlusion_maps: io
@@ -322,8 +322,7 @@ impl Ports for FogPorts {
                 .optional("sun_occlusion_frame", helio_light_api::SUN_OCCLUSION_FRAME),
             sun_occlusion_pages: io
                 .optional("sun_occlusion_pages", helio_light_api::SUN_OCCLUSION_PAGES),
-            sun_transmittance_map: io
-                .optional("sun_transmittance_map", sun_transmittance::MAP),
+            sun_transmittance_map: io.optional("sun_transmittance_map", sun_transmittance::MAP),
             sun_transmittance_frame: io
                 .optional("sun_transmittance_frame", sun_transmittance::FRAME),
             sky_frame: io.optional("sky_frame", SKY_FRAME),
@@ -1056,11 +1055,7 @@ impl RenderPass for VolumetricFogPass {
         light_cut_warning(self.light_count.count)
     }
 
-    fn declare_frame_demands(
-        &mut self,
-        _ctx: &PrepareContext,
-        demands: &mut Demands<'_>,
-    ) {
+    fn declare_frame_demands(&mut self, _ctx: &PrepareContext, demands: &mut Demands<'_>) {
         if let Some((reader, metres)) = &self.media_reach {
             reader.set(if self.quiet { 0.0 } else { *metres });
         }

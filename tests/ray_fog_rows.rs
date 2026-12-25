@@ -3,13 +3,14 @@
 //! at its owner (the inverse matrix and half extents are read back). Needs a GPU
 //! adapter (lavapipe works); skips without one.
 
-
 // The plugin as a game links it: its root, with every registration.
 use fog_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
+use engine_backend::scene::{
+    SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments,
+};
 use fog_component::{RayFogComponent, RayFogShape, RayFogVolumeComponent};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
@@ -167,7 +168,11 @@ fn ray_fog_rows_follow_the_authored_components() {
     let mist = place(
         &mut scene,
         "mist",
-        Transform::new(TransformValue { position: [10.0, 0.0, 0.0], rotation: [0.0, 90.0, 0.0], scale: [2.0, 2.0, 2.0] }),
+        Transform::new(TransformValue {
+            position: [10.0, 0.0, 0.0],
+            rotation: [0.0, 90.0, 0.0],
+            scale: [2.0, 2.0, 2.0],
+        }),
     );
     let mut volume = RayFogVolumeComponent::default();
     volume.size = [2.0, 4.0, 6.0];
@@ -175,16 +180,28 @@ fn ray_fog_rows_follow_the_authored_components() {
     let volume = pulsar_world_registry::attach_value(&mut scene.world, mist, volume).unwrap();
 
     engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
-    let mut join = Join { join: engine_backend::scene::environment_join(&device), device, queue };
+    let mut join = Join {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
 
     let out = join.run(&mut scene);
     let rows = join.read::<Global>(&out, "ray_fog_global");
-    assert_ne!(rows[0].active, 0, "the global row is packed first: {:?}", rows[0]);
+    assert_ne!(
+        rows[0].active, 0,
+        "the global row is packed first: {:?}",
+        rows[0]
+    );
     assert_eq!(rows[0].density, 0.02);
 
     let v = join.read::<Volume>(&out, "ray_fog_volumes")[0];
     assert_eq!(v.enabled, 1, "{v:?}");
-    assert!(close([v.extent[0], v.extent[1], v.extent[2]], [2.0, 4.0, 6.0]), "half {:?}", v.extent);
+    assert!(
+        close([v.extent[0], v.extent[1], v.extent[2]], [2.0, 4.0, 6.0]),
+        "half {:?}",
+        v.extent
+    );
     // The owner's centre maps to the unit shape's origin.
     let centre = [10.0_f32, 0.0, 0.0];
     for row in v.inv {
@@ -210,7 +227,12 @@ fn ray_fog_rows_follow_the_authored_components() {
 
     // A disabled instance writes an inert row; moving the owner moves the volume.
     attachments::set_enabled(&mut scene.world, global, false);
-    scene.world.get_mut::<Transform>(mist).unwrap().get_mut().position = [0.0, 0.0, 0.0];
+    scene
+        .world
+        .get_mut::<Transform>(mist)
+        .unwrap()
+        .get_mut()
+        .position = [0.0, 0.0, 0.0];
     let out = join.run(&mut scene);
     assert_eq!(join.read::<Global>(&out, "ray_fog_global")[0].enabled, 0);
     let v = join.read::<Volume>(&out, "ray_fog_volumes")[0];
@@ -221,7 +243,10 @@ fn ray_fog_rows_follow_the_authored_components() {
     // More volumes than a view marches all reach the pass, which picks among them.
     for i in 0..100 {
         let at_i = place(&mut scene, &format!("puff{i}"), at([i as f64, 0.0, 0.0]));
-        let puff = RayFogVolumeComponent { quality_bias: 2.0, ..Default::default() };
+        let puff = RayFogVolumeComponent {
+            quality_bias: 2.0,
+            ..Default::default()
+        };
         pulsar_world_registry::attach_value(&mut scene.world, at_i, puff).unwrap();
     }
     let out = join.run(&mut scene);

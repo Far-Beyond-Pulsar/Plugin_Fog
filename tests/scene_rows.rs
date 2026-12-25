@@ -7,7 +7,9 @@ use fog_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
+use engine_backend::scene::{
+    SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments,
+};
 use fog_component::{GlobalFogComponent, LocalFogVolumeComponent};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
@@ -221,7 +223,12 @@ fn the_environment_join_follows_the_engines_authored_rows() {
 
     // Disabled instances write inert rows; moving an owner moves its volume.
     attachments::set_enabled(&mut scene.world, global, false);
-    scene.world.get_mut::<Transform>(mist).unwrap().get_mut().position = [0.0, 0.0, 0.0];
+    scene
+        .world
+        .get_mut::<Transform>(mist)
+        .unwrap()
+        .get_mut()
+        .position = [0.0, 0.0, 0.0];
     let out = join.run(&mut scene);
     assert_eq!(
         join.row::<GlobalRow>(&out, "global_fog_media", global)

@@ -11,7 +11,11 @@ const PRESET: &str = "preset";
 
 /// What a preset gives one setting; under [`CUSTOM`] it has its own value.
 const fn preset_gives(values: &'static [(&'static str, Fixed)]) -> Follows {
-    Follows { group: "ray_fog", key: PRESET, values }
+    Follows {
+        group: "ray_fog",
+        key: PRESET,
+        values,
+    }
 }
 
 /// Ray fog's quality. A host lists it with its other settings groups.
