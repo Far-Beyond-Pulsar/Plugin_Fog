@@ -678,12 +678,9 @@ fn shaft_visibility_averaged(light_idx: u32, p: vec3<f32>) -> vec3<f32> {
 //
 // Light scattered at a point either leaves the medium or meets it again, and
 // what it meets scatters the share `albedo` of it: with `again` the share that
-// does both, all orders after the first sum to again / (1 - again). A forward
-// phase function turns light little, so for those orders the medium counts as
-// the thinner, more absorbing one that turns it fully (the similarity
-// relation, van de Hulst 1980): extinction (1 - albedo g), albedo
-// albedo (1 - g) / (1 - albedo g). Against path traced boxes and layers in the
-// sun, and balls around a lamp, it is typically a fifth off
+// does both, all orders after the first sum to again / (1 - again). Those
+// orders meet the medium as `media_turned` has it. Against path traced boxes
+// and layers in the sun, and balls around a lamp, it is typically a fifth off
 // (`tests/scattered_light.rs`).
 
 const AROUND_WAYS: u32 = 4u;
@@ -693,14 +690,12 @@ const AROUND_STEPS: u32 = 4u;
 struct Around {
     /// The medium's optical depth each `around_way` out of it.
     depths: array<f32, AROUND_WAYS>,
-    /// The medium as the later orders see it: its extinction, of its own, and
-    /// the shares of it that scatter and absorb.
-    turned: vec3<f32>,
-    scatters: vec3<f32>,
-    absorbs: vec3<f32>,
+    /// The medium as the later orders meet it.
+    turned: MediaTurned,
     /// `later_orders` of the whole medium.
     more: vec3<f32>,
-    /// The share of an even light around the medium that the froxel gets.
+    /// What the froxel scatters toward the eye of an even light around the
+    /// medium (`media_lit_evenly`).
     outside: vec3<f32>,
 }
 var<private> around: Around;
@@ -724,29 +719,31 @@ fn mean_let_through(depth: vec3<f32>) -> vec3<f32> {
 fn later_orders(within: vec3<f32>) -> vec3<f32> {
     var leaves = vec3<f32>(0.0);
     for (var k = 0u; k < AROUND_WAYS; k++) {
-        leaves += mean_let_through(min(around.depths[k] * around.turned, within)) / f32(AROUND_WAYS);
+        leaves += mean_let_through(min(around.depths[k] * around.turned.extinction, within)) / f32(AROUND_WAYS);
     }
-    return around.scatters * (1.0 - leaves) / (around.absorbs + around.scatters * leaves);
+    return around.turned.scatters * (1.0 - leaves) / (around.turned.absorbs + around.turned.scatters * leaves);
 }
 
 /// `depths`: the medium's optical depth each `around_way` out of it;
 /// `entered`: of these, what an even light outside comes in through.
-fn set_around(depths: array<f32, AROUND_WAYS>, entered: array<f32, AROUND_WAYS>, albedo: vec3<f32>, g: f32) {
+/// `ray_dir`: from the eye.
+fn set_around(depths: array<f32, AROUND_WAYS>, entered: array<f32, AROUND_WAYS>, albedo: vec3<f32>, g: f32, ray_dir: vec3<f32>) {
     around.depths = depths;
-    around.turned = 1.0 - albedo * g;
-    around.scatters = albedo * (1.0 - g) / around.turned;
-    around.absorbs = max(1.0 - albedo, vec3<f32>(0.0)) / around.turned;
+    around.turned = media_turned(albedo, g);
     around.more = later_orders(vec3<f32>(1e6));
     // Above 0, so its share is finite where nothing absorbs.
     var reached = vec3<f32>(0.0);
+    var seen = vec4<f32>(0.0);
     for (var k = 0u; k < AROUND_WAYS; k++) {
-        reached += exp(-min(entered[k] * around.turned, vec3<f32>(80.0))) / f32(AROUND_WAYS);
+        let let_in = exp(-min(entered[k] * around.turned.extinction, vec3<f32>(80.0)));
+        reached += let_in / f32(AROUND_WAYS);
+        seen += helio_hg_phase(dot(around_way(k), ray_dir), g) * vec4<f32>(let_in, 1.0);
     }
-    around.outside = reached / (around.absorbs + around.scatters * reached);
+    around.outside = media_lit_evenly(around.turned, reached, seen.rgb / seen.w);
 }
 
 /// Measures the media around `p` for the light the froxel scatters.
-fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32) {
+fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32, ray_dir: vec3<f32>) {
     var depths: array<f32, AROUND_WAYS>;
     var entered: array<f32, AROUND_WAYS>;
     for (var k = 0u; k < AROUND_WAYS; k++) {
@@ -772,7 +769,7 @@ fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32) {
             if has_top { entered[k] += depth; }
         }
     }
-    set_around(depths, entered, albedo, g);
+    set_around(depths, entered, albedo, g, ray_dir);
 }
 
 /// What a medium scatters toward the eye of a light `depth` into it, for each
@@ -780,11 +777,11 @@ fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32) {
 /// near the medium, not one that shines on all of it.
 fn scattered(depth: f32, cos_theta: f32, g: f32, lamp: bool) -> vec3<f32> {
     let straight = exp(-depth);
-    let turned = depth * around.turned;
+    let turned = depth * around.turned.extinction;
     var more: vec3<f32>;
     if lamp {
         // Its light keeps to a ball about it, and thins as it wanders there.
-        more = later_orders(2.0 * turned) * exp(-0.5 * sqrt(3.0 * around.absorbs) * turned);
+        more = later_orders(2.0 * turned) * exp(-0.5 * sqrt(3.0 * around.turned.absorbs) * turned);
     } else {
         more = around.more * mean_let_through(turned);
     }
@@ -1083,7 +1080,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     if any(by_lights > scatters * 1e-4) {
         var radiance = vec3<f32>(0.0);
         let single = media_list.single_scattering != 0u;
-        if !single { look_around(p, medium.albedo, clamp(medium.anisotropy, -0.95, 0.95)); }
+        if !single { look_around(p, medium.albedo, clamp(medium.anisotropy, -0.95, 0.95), ray_dir); }
         let cluster = cluster_index(gid / vec3<u32>(8, 8, 4));
         let count = clusters[cluster].count;
         let overflow = count > 64u;

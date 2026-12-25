@@ -133,14 +133,16 @@ what it takes. A froxel measures the media's optical depth four ways out of it
 (`look_around`, a tetrahedron's directions) and sums the orders after the first
 in closed form from how much of the light leaves and how much is absorbed
 (`later_orders`), for the sun and for lamps, whose light keeps to a ball about
-them. The same measure dims the light from all sides on its way in; a medium
-with no top (uniform, or no falloff) has no outside, and that light is what it
-holds. Media that scatter forward count as the thinner, more absorbing medium
-that turns light fully (the similarity relation).
+them. The same measure says what of the light from all sides a froxel scatters
+toward the eye, the four ways weighed by the phase function (Helio's
+`media_lit_evenly`, which smoke uses too); a medium with no top (uniform, or no
+falloff) has no outside, and that light is what it holds. Media that scatter
+forward count as the thinner, more absorbing medium that turns light fully
+(the similarity relation, Helio's `media_turned`).
 
 `tests/scattered_light.rs` traces the light through boxes, layers and balls on
-the CPU: typically within 25%, off by up to 2.3 for the sky's light deep in
-dense, dark, forward fog. Below a height fog's froxel the ground is not known:
+the CPU: the sun's and a lamp's light are typically within 15% (at worst 1.5 times),
+the sky's within 8% (at worst 1.4 times, deep in dense, dark, forward fog). Below a height fog's froxel the ground is not known:
 it counts as much fog as above. `single_scattering` turns all of this off.
 
 ## Ray fog: the sun's maps on the ray tier

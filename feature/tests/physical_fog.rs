@@ -614,7 +614,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
     let points = array<vec3<f32>,6>(vec3<f32>(2,0,0),vec3<f32>(-2,0,0),vec3<f32>(0,2,0),vec3<f32>(0,-2,0),vec3<f32>(0,0,2),vec3<f32>(0,0,-2));
     for (var i = 0u; i < 6u; i++) {
         let p = points[i];
-        look_around(p, vec3<f32>(1.0), 0.0);
+        look_around(p, vec3<f32>(1.0), 0.0, normalize(p));
         probes[i] = vec4<f32>(shaft_visibility(0u,p).x,inscatter_from_light(0u,p,normalize(p),0.0).x,
             inscatter_from_light(1u,p,normalize(p),0.0).x,inscatter_from_light(2u,p,normalize(p),0.0).x);
     }

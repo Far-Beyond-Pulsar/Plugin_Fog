@@ -153,10 +153,10 @@ struct Case { half: vec3<f32>, extinction: f32, sun: vec3<f32>, albedo: f32, dir
         let across = dot(p, around_way(k));
         depths[k] = sqrt(across * across - ball.y * ball.y + ball.x * ball.x) - across;
     }
-    set_around(depths, depths, vec3<f32>(ball.z), ball.w);
+    set_around(depths, depths, vec3<f32>(ball.z), ball.w, vec3<f32>(0.0, 0.0, 1.0));
     // What of it is not even over all directions, by its mean over them.
     let straight = exp(-ball.y);
-    let forward = max(exp(-ball.y * around.turned.x) - straight, 0.0);
+    let forward = max(exp(-ball.y * around.turned.extinction.x) - straight, 0.0);
     let uneven = straight * helio_hg_phase(0.0, ball.w) + forward * helio_hg_phase(0.0, ball.w * ball.w);
     drawn[id.x] = vec2<f32>((scattered(ball.y, 0.0, ball.w, true).x - uneven) * 4.0 * HELIO_PI + forward, 0.0);
 }
@@ -168,7 +168,7 @@ struct Case { half: vec3<f32>, extinction: f32, sun: vec3<f32>, albedo: f32, dir
         let p = points[id.x * count + i].xyz;
         var depths: array<f32, AROUND_WAYS>;
         for (var k = 0u; k < AROUND_WAYS; k++) { depths[k] = c.extinction * ray_box(p, around_way(k), -c.half, c.half, 1000.0).y; }
-        set_around(depths, depths, vec3<f32>(c.albedo), c.g);
+        set_around(depths, depths, vec3<f32>(c.albedo), c.g, c.dir);
         let depth = c.extinction * ray_box(p, c.sun, -c.half, c.half, 1000.0).y;
         sum += c.albedo * vec2<f32>(scattered(depth, dot(c.dir, c.sun), c.g, false).x, around.outside.x);
     }
@@ -254,10 +254,10 @@ fn probe(entry: &str, inputs: &[(u32, &[u8])], count: usize) -> Vec<[f32; 2]> {
     bytemuck::cast_slice(&mapped.get_mapped_range().unwrap()).to_vec()
 }
 
-/// The typical factor `ratios` are off by; none may be off by more than 2.5
-/// (the sky's light deep in a dense, dark, forward medium: nearly black).
+/// The typical factor `ratios` are off by; none may be off by more than half
+/// as much again (deep in a dense, dark, forward medium: nearly black).
 fn typically_off(ratios: &[f32]) -> f32 {
-    assert!(ratios.iter().all(|r| (0.4..2.5).contains(r)), "{ratios:?}");
+    assert!(ratios.iter().all(|r| (0.65..1.5).contains(r)), "{ratios:?}");
     let squares: f32 = ratios.iter().map(|r| r.ln().powi(2)).sum();
     (squares / ratios.len() as f32).sqrt().exp()
 }
@@ -313,7 +313,7 @@ fn fog_scatters_light_as_a_path_tracer_finds() {
     // An approximation: its typical error, as a factor.
     let typical = ratios.map(|r| typically_off(&r));
     println!("typically off by {typical:?}");
-    assert!(typical.iter().all(|t| *t < 1.25));
+    assert!(typical[0] < 1.2 && typical[1] < 1.1);
 }
 
 #[test]
