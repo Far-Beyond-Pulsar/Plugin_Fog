@@ -10,16 +10,18 @@ use std::sync::Arc;
 use glam::{Mat4, Vec3};
 #[path = "support/read_fog.rs"]
 mod read_fog;
-use read_fog::ReadFog;
 use helio_core::render_environment::ENVIRONMENT;
 use helio_core::{
-    BlasGeometry, BlasManager, BlasSegment, BufferHandle, BufferKey, GpuCameraUniforms, SceneBufferProjection, SceneInput, TlasInstanceInput, TlasManager,
+    BlasGeometry, BlasManager, BlasSegment, BufferHandle, BufferKey, GpuCameraUniforms,
+    SceneBufferProjection, SceneInput, TlasInstanceInput, TlasManager,
 };
 use helio_light_api::{GpuLight, LightType, LIGHT_LIST};
 use helio_mesh_api::{RayInstance, MESH_INDICES, MESH_VERTICES, RAY_INSTANCES};
 use helio_pass_volumetric_fog::{
-    GlobalFogRow, VolumetricFogPass, GLOBAL_FOG_MEDIA, VOLUMETRIC_FOG_SETTINGS,
+    GlobalFogRow, VolumetricFogPass, VolumetricFogSettingsRow, GLOBAL_FOG_MEDIA,
+    VOLUMETRIC_FOG_SETTINGS,
 };
+use read_fog::ReadFog;
 use wgpu::util::DeviceExt;
 
 /// The device; none without ray queries.
@@ -176,7 +178,7 @@ impl Rig {
             rows,
         );
         let settings = init(
-            bytemuck::bytes_of(&helio_pass_volumetric_fog::VolumetricFogSettingsRow {
+            bytemuck::bytes_of(&VolumetricFogSettingsRow {
                 max_distance: 40.0,
                 ..Default::default()
             }),
@@ -195,19 +197,23 @@ impl Rig {
         let vertices = init(&words, pool);
         let indices = init(bytemuck::cast_slice(&[0u32, 1, 2, 0, 2, 3]), pool);
         let handles = [
-            (LIGHT_LIST, &lights),
-            (GLOBAL_FOG_MEDIA.name(), &medium),
-            (VOLUMETRIC_FOG_SETTINGS.name(), &settings),
-            (MESH_VERTICES.name(), &vertices),
-            (MESH_INDICES.name(), &indices),
+            (LIGHT_LIST, size_of::<GpuLight>(), &lights),
+            (GLOBAL_FOG_MEDIA.name(), size_of::<GlobalFogRow>(), &medium),
+            (
+                VOLUMETRIC_FOG_SETTINGS.name(),
+                size_of::<VolumetricFogSettingsRow>(),
+                &settings,
+            ),
+            (MESH_VERTICES.name(), stride, &vertices),
+            (MESH_INDICES.name(), size_of::<u32>(), &indices),
         ]
-        .map(|(name, buffer)| {
+        .map(|(name, row_bytes, buffer)| {
             (
                 BufferKey::of(name),
                 BufferHandle {
                     buffer: buffer.clone(),
                     epoch: 0,
-                    row_bytes: 16,
+                    row_bytes: row_bytes as u64,
                     content_generation: 0,
                 },
             )
@@ -215,7 +221,9 @@ impl Rig {
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let graph = graph(&device, &queue, &output);

@@ -3,6 +3,7 @@
 //! which the frame's media composite puts over the scene colour.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
+use helio_frame_api::rays::stream::RegisterRayTracer;
 use helio_frame_api::{air_light, media, FrameNode, Slot};
 
 use crate::{FogSettings, VolumetricFogPass, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
@@ -25,6 +26,7 @@ impl Feature for FogFeature {
         registrar.consumes(GLOBAL_FOG_MEDIA);
         registrar.consumes(LOCAL_FOG_MEDIA);
         registrar.consumes(crate::VOLUMETRIC_FOG_SETTINGS);
+        registrar.medium_tracer(crate::rays::tracer());
         registrar.node(
             pass_node(
                 "volumetric_fog",
@@ -44,7 +46,9 @@ impl Feature for FogFeature {
                     } else {
                         VolumetricFogPass::new(build.env.device)
                     };
-                    let mut pass = pass.with_settings(build.env.device, &settings);
+                    let mut pass = pass
+                        .with_settings(build.env.device, &settings)
+                        .with_clock(build.env.shared(crate::rays::FogClock::default).clone());
                     if !helio_light_api::shadows_traced(build.env) {
                         // Untraced, the froxels read the maps out to the fog's distance, against
                         // the sky too. A view row may ask for another distance, which only the

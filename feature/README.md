@@ -58,6 +58,16 @@ tier reduces lighting to one eighth as many samples, but does not reduce the
 or synchronous allocation. `light_samples=0` selects 16/24 samples for economical/
 high quality; explicit counts are clamped to 8–32. Light-path optical depth through soft-edged media needs this many samples: with 4 the quadrature error forms diagonal creases and stripes.
 
+## Rays that meet the fog
+
+`rays::tracer` is the fog's medium tracer on the frame's ray streams
+(`RegisterRayTracer::medium_tracer`): it answers only consumers that cross media
+(the reference path tracer), from the same rows and the same density
+(`shaders/fog_medium.wgsl`), without the froxel grid's cells, distance or history.
+Every medium is walked by delta tracking whose bound follows the height, so a ray to
+the sky costs a few steps. A medium with emission and no extinction is never met.
+The per-view settings (range, `enabled`) are the grid's: the tracer does not read them.
+
 ## Producer and consumer contract
 
 Declare/read `shadow_matrices`, `shadow_atlas`, and optional
@@ -113,11 +123,27 @@ scenes dispatch zero injection/culling groups, while integration clears output.
 The stable segment integral uses its series expansion near zero optical depth.
 The grids remain half precision; extreme radiance is clamped at 65504 and very
 small coefficients can underflow. History rejection favors prompt response to
-light/shadow changes over temporal smoothing. This is single scattering with an
-effective HG phase, not multiple scattering, for the lights tested one by one;
-the light from all sides is not dimmed by the medium it crosses, which is exact
-where the medium absorbs nothing. IES/gobo sampling is not added. Each pass instance handles one view (camera
+light/shadow changes over temporal smoothing. IES/gobo sampling is not added. Each pass instance handles one view (camera
 slot zero); stereo views need separate pass instances/outputs.
+
+### Light that scatters more than once
+
+White fog is bright because light scatters in it many times; dark fog keeps
+what it takes. A froxel measures the media's optical depth four ways out of it
+(`look_around`, a tetrahedron's directions) and sums the orders after the first
+in closed form from how much of the light leaves and how much is absorbed
+(`later_orders`), for the sun and for lamps, whose light keeps to a ball about
+them. The same measure says what of the light from all sides a froxel scatters
+toward the eye, the four ways weighed by the phase function (Helio's
+`media_lit_evenly`, which smoke uses too); a medium with no top (uniform, or no
+falloff) has no outside, and that light is what it holds. Media that scatter
+forward count as the thinner, more absorbing medium that turns light fully
+(the similarity relation, Helio's `media_turned`).
+
+`tests/scattered_light.rs` traces the light through boxes, layers and balls on
+the CPU: the sun's and a lamp's light are typically within 15% (at worst 1.5 times),
+the sky's within 8% (at worst 1.4 times, deep in dense, dark, forward fog). Below a height fog's froxel the ground is not known:
+it counts as much fog as above. `single_scattering` turns all of this off.
 
 ## Ray fog: the sun's maps on the ray tier
 
