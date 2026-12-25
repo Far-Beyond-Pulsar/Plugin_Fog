@@ -96,7 +96,7 @@ const WG_Y: u32 = 8;
 
 /// Weight of the current frame in the temporal blend.
 ///
-/// Lighting edits and discontinuities override this weight and reject history.
+/// Discontinuities, edited media and lights that join or leave reject the history instead.
 #[cfg(feature = "gpu")]
 const TEMPORAL_BLEND: f32 = 0.05;
 

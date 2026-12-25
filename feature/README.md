@@ -1,23 +1,21 @@
 # Physical volumetric fog
 
-The pass owns its SceneDB schemas, activity resolution, quality selection,
-transient grids, light assignment, and history. Core only supplies the generic
-camera and SceneDB buffer projection. No CPU scene scan or renderer reach-in is
-needed. All modifications in this implementation stay inside this crate.
+The pass owns its row layouts, activity resolution, quality selection,
+transient grids, light assignment, and history. The components that write the
+rows are `fog_component`'s. No CPU scene scan is needed.
 
 ## SceneDB interface
 
-| Component | GPU buffer key | Packed bytes |
+| Row (`src/components.rs`) | GPU buffer key | Packed bytes |
 | --- | --- | ---: |
-| `GlobalFogComponent` | `global_fog_media` | 64 |
-| `LocalFogVolumeComponent` | `local_fog_media` | 112 |
-| `VolumetricFogSettingsComponent` | `volumetric_fog_settings` | 48 |
-| `FogComponent` (legacy) | `fog_components` | 64 |
+| `GlobalFogRow` | `global_fog_media` | 80 |
+| `LocalFogVolumeRow` | `local_fog_media` | 128 |
+| `VolumetricFogSettingsRow` | `volumetric_fog_settings` | 48 |
 
 All rows have removal/despawn callbacks that clear the packed GPU row. Zeroed
 rows are inert, including holes before a component's first entity index.
 
-`GlobalFogComponent` has `enabled`, `mode` (0 uniform, 1 height, 2 smoke),
+A global medium has `enabled`, `mode` (0 uniform, 1 height, 2 smoke),
 `extinction`, `height_falloff`, `height`, `anisotropy`, `albedo`, and `emission`.
 One world unit is one metre. Extinction is absorption plus scattering in inverse
 metres; albedo is the scattering fraction; emission is scene-linear radiance per
@@ -35,7 +33,7 @@ takes both lights by its share. It is the open sky, not darkened by what stands
 round the froxel nor by the medium. Without an atmosphere it does nothing, and
 local volumes keep their lights at any distance.
 
-Build a local AABB with `LocalFogVolumeComponent::new(min, max, medium)` and
+Build a local AABB with `LocalFogVolumeRow::new(min, max, medium)` and
 adjust `edge_fade` in metres. `set_medium` and `medium()` pack/unpack the medium;
 the underlying array is opaque bytes, not authorable numeric floats. New world
 media have no view-distance gate and no PP priority or camera-inside condition.
@@ -44,11 +42,13 @@ Settings match `view_id` against the u32 bits of `Camera.jitter_frame.w`.
 `u32::MAX` is an all-view fallback; exact matches take precedence, then lowest
 entity row wins ties. `active=0` means absent; `active=1, enabled=0` explicitly
 disables rendering. Settings are `quality`, `max_distance`,
-`light_max_distance`, `temporal_blend`, `history_rejection`, `light_samples`, and
-`history_epoch`. Increment the epoch for an explicit camera cut. The pass also
+`light_max_distance`, `temporal_blend`, `history_rejection`, `light_samples`,
+`history_epoch`, `ambient_off` and `single_scattering`. Increment the epoch for an explicit camera cut. The pass also
 rejects history when the incoming previous-camera matrix does not match its
 last rendered camera, on view switches, grid resize, range/quality changes,
-lighting edits, and significant local density/radiance changes.
+when a light joins, leaves or changes type or shadow slot, when a medium is
+edited, and where the local density changes much. A light that only moves,
+flickers or changes colour keeps the history: the blend follows it.
 
 Quality 0 lights 96x54x64 froxels; quality 1 lights 192x108x128. The footprint is
 adjusted to the view aspect while staying within this budget. Both tiers share
@@ -70,35 +70,21 @@ The per-view settings (range, `enabled`) are the grid's: the tracer does not rea
 
 ## Producer and consumer contract
 
-Declare/read `shadow_matrices`, `shadow_atlas`, and optional
-`postprocess_uniforms`. Record all fog work on `ctx.graphics_cmds()`, after current
-shadows, with `chain_transparent=false`. The pass declares these dependencies
-for the graph's parallel scheduler as well.
+The inputs are the ports in `FogPorts` (`src/lib.rs`): the lights and media rows, and, each optional, the shadow
+maps and their matrices, the sun's occlusion maps, the clouds' transmittance, the sky and the air light. All fog
+work is recorded on `ctx.graphics_cmds()`, after the current shadows.
 
-Publish:
-
-- `fog_accum`: sampled 3D RGBA16F view, RGB integrated in-scattering, A
-  transmittance. Disabled/empty scenes write exactly `(0,0,0,1)` throughout.
-- `fog_parameters`: 64-byte uniform buffer with `GpuFogUniforms` layout.
-  `fog_max_distance` at byte 20 is the resolved range. Composite using the
-  shared prelude's froxel mapping. The enabled/density fields describe only the
-  legacy adapter; **do not gate compositing on them**. Native media work when
-  legacy fog is disabled. Always composite `color * fog.a + fog.rgb`.
+It publishes one value, the frame's medium (`helio_frame_api::media::GRID`, port `media_grid`): a sampled 3D RGBA16F
+grid, RGB the integrated in-scattering and A the transmittance, with the parameters that map a depth to a slice.
+While no row can hold a medium it does nothing and publishes nothing.
 
 Helio's media composite (`helio-pass-media-composite`) is that consumer: it takes
 the grid through `helio_frame_api::media`, and hands transparency the grid with
-the frame's other media in it. The consumer owns placement before bloom/exposure/optics. This crate does not
-change PP shaders, central renderer code, or default graphs.
-
-Legacy PP camera fog is copied from `GpuPostProcessUniforms::FOG_BLOCK_OFFSET` when
-available. The first enabled `FogComponent` overrides that baseline. Bounded PP
-volumes still inject spatial media. Their row's opaque head and tail are generated
-from the `GpuPostProcessUniforms` layout, so the fog block can move with PP changes. Native media need no PP buffer at all. Legacy authored distance
-gates remain adapter behavior; native medium data has no such gates.
+the frame's other media in it.
 
 ## Lighting, performance, and limits
 
-The 128-byte light ABI is unchanged. `god_rays_enabled` is participation;
+`god_rays_enabled` is participation;
 `god_rays_weight` is the scattering gain. Density/exposure remain multiplicative
 for legacy authoring; new lights should set both to one. `god_rays_decay` is now
 geometric volumetric shadow strength: `mix(1, visibility, clamp(decay,0,1))`.
@@ -164,13 +150,13 @@ together; `sun_visibility = maps` marches the shadow maps on any device;
 
 ## Validation
 
-Run `cargo test -p helio-pass-volumetric-fog --offline` from the Helio workspace.
+Run `cargo test -p helio-pass-volumetric-fog` from the Pulsar-Native root.
 GPU tests require an adapter and fail rather than silently skipping. They run
 production WGSL and the graph: ABI/layout checks, thin/dense integration limits,
 vacuum and lights-off history, all point-shadow faces using the real matrix
 producer, shadow-strength interpolation, native SceneDB sparse rows,
 world-space sampling, overlap, medium transmittance, quality changes, removal,
-despawn/reinsertion, list overflow, and legacy PP volume compatibility.
+despawn/reinsertion and list overflow.
 
 No frame-time speedup or final-scene visual quality claim is made without a
 representative scene capture. The culling/tier reduction is implemented and

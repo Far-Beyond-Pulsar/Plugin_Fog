@@ -1,6 +1,6 @@
 # Plugin_Fog
 
-`pulsar.fog`: global and local fog media: their components, rows and the renderer feature that integrates and composites them (volumetric fog).
+`pulsar.fog`: global and local fog media: their components, rows and the renderer features that make them visible (volumetric fog, ray fog); Helio's media composite puts them over the scene.
 Pulsar-Native vendors this repository at `plugins/vendor/fog`; it builds only
 inside a Pulsar-Native checkout (see `README.md`).
 
@@ -26,11 +26,12 @@ rather than copying rules here.
 | [Helio `docs/architecture/layered-rewrite.md`](https://github.com/Far-Beyond-Pulsar/Helio/blob/main/docs/architecture/layered-rewrite.md) | Layers, rules, buffer contracts, extension points |
 | Pulsar-Native `AGENTS.md`, `.agents/PLUGIN_SYSTEM.md`, `.agents/CRATES.md` | Plugin descriptors, the installed set, submodule pins |
 
-## Key commands (from the Pulsar-Native root)
+## Checks
+
+The check and test commands are in `README.md`, "Building and testing". Before a pull request also run, from the
+Pulsar-Native root:
 
 ```
-cargo check -p fog_component -p fog_plugin -p fog-examples -p helio-pass-volumetric-fog --tests
-cargo test -p fog_component -p helio-pass-volumetric-fog
 cargo test -p one_owner          every concept has one owner (scans this plugin)
 cargo test -p installed_plugins  the installed set and absent plugins
 ```
