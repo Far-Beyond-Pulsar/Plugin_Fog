@@ -6,7 +6,10 @@ use crate::*;
 /// `const NAME: u32 = N;` in a shader's source.
 fn shader_const(source: &str, name: &str) -> u32 {
     let needle = format!("const {name}: u32 = ");
-    let at = source.find(&needle).unwrap_or_else(|| panic!("`{name}` is not declared")) + needle.len();
+    let at = source
+        .find(&needle)
+        .unwrap_or_else(|| panic!("`{name}` is not declared"))
+        + needle.len();
     let end = source[at..].find(';').unwrap();
     source[at..at + end].trim_end_matches('u').parse().unwrap()
 }
@@ -27,8 +30,14 @@ fn the_shader_bounds_are_the_crates() {
         assert_eq!(shader_const(MARCH_SHADER, name), value, "{name}");
     }
     assert_eq!(shader_const(MARCH_SHADER, "LIGHTS_ALL"), lights::ALL);
-    assert_eq!(shader_const(MARCH_SHADER, "LIGHTS_SUN_ONLY"), lights::SUN_ONLY);
-    assert_eq!(shader_const(MARCH_SHADER, "LIGHTS_LOCAL_ONLY"), lights::LOCAL_ONLY);
+    assert_eq!(
+        shader_const(MARCH_SHADER, "LIGHTS_SUN_ONLY"),
+        lights::SUN_ONLY
+    );
+    assert_eq!(
+        shader_const(MARCH_SHADER, "LIGHTS_LOCAL_ONLY"),
+        lights::LOCAL_ONLY
+    );
     assert_eq!(shader_const(MARCH_SHADER, "MODE_WISPY"), mode::WISPY);
     assert_eq!(shader_const(MARCH_SHADER, "SHAPE_BOX"), shape::BOX);
 }
@@ -39,10 +48,15 @@ fn the_shader_bounds_are_the_crates() {
 #[test]
 fn every_loop_is_bounded_by_a_constant() {
     for (label, source) in [("march", MARCH_SHADER), ("temporal", TEMPORAL_SHADER)] {
-        for line in source.lines().filter(|l| l.trim_start().starts_with("for (")) {
+        for line in source
+            .lines()
+            .filter(|l| l.trim_start().starts_with("for ("))
+        {
             let bound = line.split(';').nth(1).unwrap_or("");
             let constant = bound.split_whitespace().last().unwrap_or("");
-            let ok = constant.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == 'u')
+            let ok = constant
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_' || c == 'u')
                 && !constant.is_empty()
                 || constant.trim_end_matches('u').parse::<u32>().is_ok()
                 || constant == "1";
@@ -99,7 +113,10 @@ fn equiangular_sampling_is_unbiased_and_exact_for_the_inverse_square() {
             let (t, w) = equiangular(t0, t1, tc, h, u, n);
             sum += w / (h * h + (t - tc) * (t - tc));
         }
-        assert!((sum - exact).abs() < 1e-3 * exact, "n {n}: {sum} against {exact}");
+        assert!(
+            (sum - exact).abs() < 1e-3 * exact,
+            "n {n}: {sum} against {exact}"
+        );
     }
     // A constant integrand over the segment: its length, within a few percent at 64 steps.
     let n = 64;
@@ -116,11 +133,21 @@ fn a_placed_box_and_ellipsoid_give_the_intervals_of_their_shapes() {
     let row = RayFogVolumeRow::placed(Vec3::new(10.0, 0.0, 0.0), Quat::IDENTITY, half);
     // Along +x from the origin: enters at 8, leaves at 12.
     let (lo, hi) = volume_interval(&row, Vec3::ZERO, Vec3::X, 0.05, 1e3).unwrap();
-    assert!((lo - 8.0).abs() < 1e-4 && (hi - 12.0).abs() < 1e-4, "{lo} {hi}");
+    assert!(
+        (lo - 8.0).abs() < 1e-4 && (hi - 12.0).abs() < 1e-4,
+        "{lo} {hi}"
+    );
     // Rotated a quarter turn about y, the long axis points along z.
-    let turned = RayFogVolumeRow::placed(Vec3::new(10.0, 0.0, 0.0), Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), half);
+    let turned = RayFogVolumeRow::placed(
+        Vec3::new(10.0, 0.0, 0.0),
+        Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        half,
+    );
     let (lo, hi) = volume_interval(&turned, Vec3::ZERO, Vec3::X, 0.05, 1e3).unwrap();
-    assert!((lo - 9.0).abs() < 1e-3 && (hi - 11.0).abs() < 1e-3, "{lo} {hi}");
+    assert!(
+        (lo - 9.0).abs() < 1e-3 && (hi - 11.0).abs() < 1e-3,
+        "{lo} {hi}"
+    );
     // A ray that misses, and a ray clipped by the surface.
     assert!(volume_interval(&row, Vec3::new(0.0, 5.0, 0.0), Vec3::X, 0.05, 1e3).is_none());
     let (lo, hi) = volume_interval(&row, Vec3::ZERO, Vec3::X, 0.05, 9.0).unwrap();
@@ -129,7 +156,10 @@ fn a_placed_box_and_ellipsoid_give_the_intervals_of_their_shapes() {
     let mut ball = row;
     ball.shape = shape::ELLIPSOID;
     let (lo, hi) = volume_interval(&ball, Vec3::ZERO, Vec3::X, 0.05, 1e3).unwrap();
-    assert!((lo - 8.0).abs() < 1e-3 && (hi - 12.0).abs() < 1e-3, "{lo} {hi}");
+    assert!(
+        (lo - 8.0).abs() < 1e-3 && (hi - 12.0).abs() < 1e-3,
+        "{lo} {hi}"
+    );
     // A ray from inside starts at the near plane.
     let (lo, _) = volume_interval(&row, Vec3::new(10.0, 0.0, 0.0), Vec3::X, 0.05, 1e3).unwrap();
     assert!((lo - 0.05).abs() < 1e-6);
@@ -197,7 +227,17 @@ fn a_local_lights_reference_is_what_a_surface_takes_where_it_is_seen() {
     let through = reference(Vec3::new(20.0, 0.0, 0.0), 25.0);
     assert!(through < 4000.0 / 100.0, "{through}");
     // Out of range: nothing.
-    assert!(lit_interval(Vec3::new(0.0, 50.0, 0.0), 10.0, Vec3::NEG_Y, None, o, d, 0.05, 1e3).is_none());
+    assert!(lit_interval(
+        Vec3::new(0.0, 50.0, 0.0),
+        10.0,
+        Vec3::NEG_Y,
+        None,
+        o,
+        d,
+        0.05,
+        1e3
+    )
+    .is_none());
 }
 
 /// The interval a spot lights is where its cone's test passes.
@@ -206,16 +246,38 @@ fn a_spots_lit_interval_matches_its_cone() {
     let position = Vec3::new(10.0, 8.0, 1.0);
     let range = 30.0;
     let outer = 32.0_f32.to_radians().cos();
-    for axis in [Vec3::NEG_Y, Vec3::X, Vec3::NEG_X, Vec3::new(0.4, -0.9, 0.1).normalize()] {
-        for d in [Vec3::X, Vec3::new(1.0, 0.8, 0.1).normalize(), Vec3::new(0.3, 1.0, 0.0).normalize()] {
-            let span = lit_interval(position, range, axis, Some(outer), Vec3::ZERO, d, 0.0, 100.0);
+    for axis in [
+        Vec3::NEG_Y,
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::new(0.4, -0.9, 0.1).normalize(),
+    ] {
+        for d in [
+            Vec3::X,
+            Vec3::new(1.0, 0.8, 0.1).normalize(),
+            Vec3::new(0.3, 1.0, 0.0).normalize(),
+        ] {
+            let span = lit_interval(
+                position,
+                range,
+                axis,
+                Some(outer),
+                Vec3::ZERO,
+                d,
+                0.0,
+                100.0,
+            );
             for i in 0..2000 {
                 let t = i as f32 * 0.05 + 0.011;
                 let q = d * t - position;
                 let inside = q.length() <= range && q.normalize().dot(axis) >= outer;
                 let listed = span.is_some_and(|(lo, hi)| t >= lo && t <= hi);
-                let edge = span.is_some_and(|(lo, hi)| (t - lo).abs() < 0.02 || (t - hi).abs() < 0.02);
-                assert!(inside == listed || edge, "axis {axis}, ray {d}, t {t}: {span:?}");
+                let edge =
+                    span.is_some_and(|(lo, hi)| (t - lo).abs() < 0.02 || (t - hi).abs() < 0.02);
+                assert!(
+                    inside == listed || edge,
+                    "axis {axis}, ray {d}, t {t}: {span:?}"
+                );
             }
         }
     }
@@ -248,9 +310,12 @@ fn validates(source: &str, snippets: &[helio_core::shader::ShaderSnippet]) {
     let resolved = resolved.as_ref();
     let module = naga::front::wgsl::parse_str(resolved)
         .unwrap_or_else(|error| panic!("{}", error.emit_to_string(resolved)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&module)
-        .unwrap_or_else(|error| panic!("{}", error.emit_to_string(resolved)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|error| panic!("{}", error.emit_to_string(resolved)));
 }
 
 #[test]
@@ -373,19 +438,28 @@ fn the_quality_bias_scales_a_volumes_steps() {
 
 #[test]
 fn a_preset_is_data_its_settings_follow() {
-    use helio_settings::{Value, HostValues};
+    use helio_settings::{HostValues, Value};
     let groups = [&RAY_FOG];
     let resolve = |stored: &[(&str, &str)]| {
         let stored = |_: &str, key: &str| {
-            stored.iter().find(|(k, _)| *k == key).map(|(_, v)| Value::Text(v.to_string().into()))
+            stored
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, v)| Value::Text(v.to_string().into()))
         };
-        let values = HostValues { groups: &groups, stored: &stored };
+        let values = HostValues {
+            groups: &groups,
+            stored: &stored,
+        };
         assert_eq!(values.faults(), Vec::<String>::new());
         RayFogSettings::from_settings(&values.resolve(&RAY_FOG))
     };
     // Nothing stored: what the engine had before there were presets.
     let default = RayFogSettings::default();
-    assert_eq!((default.divisor, default.steps, default.shaft_cap), (4, 16, 0.0));
+    assert_eq!(
+        (default.divisor, default.steps, default.shaft_cap),
+        (4, 16, 0.0)
+    );
     assert_eq!(default.sun_visibility, SunVisibility::Auto);
     assert_eq!(resolve(&[]), default);
     // A project's own values stay its own until it picks a preset.
@@ -402,9 +476,15 @@ fn sun_visibility_decides_between_rays_and_maps() {
     let auto = RayFogSettings::default();
     assert!(auto.marches_with_rays(true) && !auto.reads_maps(true));
     assert!(!auto.marches_with_rays(false) && auto.reads_maps(false));
-    let with_maps = RayFogSettings { sun_maps: true, ..auto };
+    let with_maps = RayFogSettings {
+        sun_maps: true,
+        ..auto
+    };
     assert!(with_maps.marches_with_rays(true) && with_maps.reads_maps(true));
-    let maps = RayFogSettings { sun_visibility: SunVisibility::Maps, ..auto };
+    let maps = RayFogSettings {
+        sun_visibility: SunVisibility::Maps,
+        ..auto
+    };
     assert!(!maps.marches_with_rays(true) && maps.reads_maps(true));
 }
 
@@ -413,7 +493,10 @@ fn dropped_volumes_are_reported() {
     use crate::pass::volume_warning;
     assert_eq!(volume_warning(0, false), None);
     let over = volume_warning(12, false).expect("reported");
-    assert!(over.starts_with("WARNING:") && over.contains("12") && over.contains("nearest"), "{over}");
+    assert!(
+        over.starts_with("WARNING:") && over.contains("12") && over.contains("nearest"),
+        "{over}"
+    );
     assert!(volume_warning(0, true).expect("reported").contains("1024"));
     assert!(volume_warning(3, true).unwrap().contains("1024"));
 }
@@ -423,20 +506,26 @@ fn non_finite_pixels_are_reported() {
     use crate::pass::nonfinite_warning;
     assert_eq!(nonfinite_warning(0), None);
     let line = nonfinite_warning(12).expect("reported");
-    assert!(line.starts_with("WARNING:") && line.contains("12"), "{line}");
+    assert!(
+        line.starts_with("WARNING:") && line.contains("12"),
+        "{line}"
+    );
 }
 
 #[test]
 fn the_resolved_buffer_is_the_shaders_struct() {
     let module = naga::front::wgsl::parse_str(
-        helio_core::shader::resolve_with(MARCH_SHADER, &crate::RayFogPass::march_snippets()).as_ref(),
+        helio_core::shader::resolve_with(MARCH_SHADER, &crate::RayFogPass::march_snippets())
+            .as_ref(),
     )
     .unwrap();
     let size = module
         .types
         .iter()
         .find_map(|(_, ty)| match ty.inner {
-            naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("Resolved") => Some(span),
+            naga::TypeInner::Struct { span, .. } if ty.name.as_deref() == Some("Resolved") => {
+                Some(span)
+            }
             _ => None,
         })
         .expect("Resolved");

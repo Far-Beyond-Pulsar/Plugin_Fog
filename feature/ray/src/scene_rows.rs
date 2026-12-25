@@ -4,12 +4,17 @@
 //! wind (the foliage api's source rows, none without that plugin) is packed into
 //! one row.
 
-use helio_scene_join::{placement::GATE_HIDDEN, BufferKey, Placement, RowJoin, RowJoinKeys, RowTable};
+use helio_scene_join::{
+    placement::GATE_HIDDEN, BufferKey, Placement, RowJoin, RowJoinKeys, RowTable,
+};
 
 /// A volume: the owner's transform becomes the frame-to-unit-shape matrix
 /// (`rows_ray_fog_volume.wgsl`).
-const VOLUME_PLACEMENT: Placement =
-    Placement::new("ray_fog_volumes", include_str!("../shaders/rows_ray_fog_volume.wgsl")).from_owner();
+const VOLUME_PLACEMENT: Placement = Placement::new(
+    "ray_fog_volumes",
+    include_str!("../shaders/rows_ray_fog_volume.wgsl"),
+)
+.from_owner();
 
 /// `RayFogSourceRow`: the `RayFogRow`.
 pub const GLOBAL_SOURCE_ROW_BYTES: u64 = size_of::<crate::RayFogRow>() as u64;

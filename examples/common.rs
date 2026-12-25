@@ -556,7 +556,8 @@ pub fn capture_png(
     let padded = readback.slice(..).get_mapped_range().unwrap().to_vec();
     let mut pixels = Vec::with_capacity((width * height * 4) as usize);
     for y in 0..height as usize {
-        pixels.extend_from_slice(&padded[y * row as usize..y * row as usize + (width * 4) as usize]);
+        pixels
+            .extend_from_slice(&padded[y * row as usize..y * row as usize + (width * 4) as usize]);
     }
     image::save_buffer(path, &pixels, width, height, image::ColorType::Rgba8).unwrap();
     pixels

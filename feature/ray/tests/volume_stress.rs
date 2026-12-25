@@ -4,9 +4,7 @@
 //! works); skips without one.
 
 use glam::{Mat4, Quat, Vec3};
-use helio_pass_ray_fog::{
-    RayFogPass, RayFogVolumeRow, MAX_SCENE_VOLUMES, MAX_VOLUMES,
-};
+use helio_pass_ray_fog::{RayFogPass, RayFogVolumeRow, MAX_SCENE_VOLUMES, MAX_VOLUMES};
 use wgpu::util::DeviceExt;
 
 const MARCH: &str = include_str!("../shaders/ray_fog_march.wgsl");
@@ -49,15 +47,20 @@ impl Resolve {
             compilation_options: Default::default(),
             cache: None,
         });
-        Some(Self { device, queue, pipeline })
+        Some(Self {
+            device,
+            queue,
+            pipeline,
+        })
     }
 
     fn buffer(&self, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: bytes,
-            usage,
-        })
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytes,
+                usage,
+            })
     }
 
     /// The resolve of `rows` seen from the origin looking along -Z.
@@ -118,13 +121,24 @@ impl Resolve {
         encoder.copy_buffer_to_buffer(&resolved, 0, &readback, 0, (RESOLVED_WORDS * 4) as u64);
         encoder.copy_buffer_to_buffer(&stats, 0, &readback, (RESOLVED_WORDS * 4) as u64, 16);
         self.queue.submit([encoder.finish()]);
-        readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        self.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
         let data = readback.slice(..).get_mapped_range().unwrap();
         let words: &[u32] = bytemuck::cast_slice(&data);
         let count = words[4] as usize;
-        assert_eq!(words[RESOLVED_WORDS], words[4], "the marched count is the stat's");
-        assert_eq!(words[RESOLVED_WORDS + 1], words[6], "the dropped count is the stat's");
+        assert_eq!(
+            words[RESOLVED_WORDS], words[4],
+            "the marched count is the stat's"
+        );
+        assert_eq!(
+            words[RESOLVED_WORDS + 1],
+            words[6],
+            "the dropped count is the stat's"
+        );
         Answer {
             marched: words[LIST_AT..LIST_AT + count].to_vec(),
             dropped: words[6],
@@ -175,7 +189,9 @@ fn a_view_marches_the_nearest_volumes_it_sees() {
     assert_eq!(answer.dropped, 0);
 
     // At the same distance, the denser first: the last 64 rows.
-    let dense: Vec<_> = (0..100).map(|i| ahead(20.0, 0.0, 0.01 + i as f32 * 0.001)).collect();
+    let dense: Vec<_> = (0..100)
+        .map(|i| ahead(20.0, 0.0, 0.01 + i as f32 * 0.001))
+        .collect();
     let answer = resolve.run(&dense);
     assert_eq!(answer.marched, (100 - MAX_VOLUMES..100).collect::<Vec<_>>());
 }
@@ -188,7 +204,9 @@ fn any_number_of_volumes_is_bounded_work() {
     };
     // Every row nearer than the one before: the worst case for the ordering.
     let count = 4 * MAX_SCENE_VOLUMES;
-    let rows: Vec<_> = (0..count).map(|i| ahead((count - i) as f32 * 0.1 + 1.0, 0.0, 0.1)).collect();
+    let rows: Vec<_> = (0..count)
+        .map(|i| ahead((count - i) as f32 * 0.1 + 1.0, 0.0, 0.1))
+        .collect();
     // The first run also pays the pipeline's compile.
     resolve.run(&rows);
     let start = std::time::Instant::now();

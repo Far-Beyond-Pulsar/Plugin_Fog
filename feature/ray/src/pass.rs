@@ -13,9 +13,7 @@
 //! pass draws and publishes nothing, so ray fog "on" with no component costs two
 //! liveness reads.
 
-use helio_core::graph::ports::{
-    Buffer, Contract, Io, Opt, Port, PortDecl, Ports, Texture, Value,
-};
+use helio_core::graph::ports::{Buffer, Contract, Io, Opt, Port, PortDecl, Ports, Texture, Value};
 use helio_core::{
     DebugViewDescriptor, Demands, PassContext, PassIo, PortReads, PrepareContext, RenderPass,
     Result as HelioResult,
@@ -24,9 +22,7 @@ use helio_frame_api::gbuffer;
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET};
 use helio_frame_api::media;
 
-use crate::{
-    RayFogSettings, RAY_FOG_GLOBAL_ROWS, RAY_FOG_VOLUME_ROWS, RAY_FOG_WIND_ROWS,
-};
+use crate::{RayFogSettings, RAY_FOG_GLOBAL_ROWS, RAY_FOG_VOLUME_ROWS, RAY_FOG_WIND_ROWS};
 
 /// What the pass reads and publishes. The shadow maps and the traced scene are
 /// both declared; a pass uses whichever it was built for.
@@ -157,12 +153,16 @@ pub(crate) fn volume_warning(dropped: u64, rows_full: bool) -> Option<String> {
     );
     match (dropped > 0, rows_full) {
         (false, false) => None,
-        (false, true) => Some(format!("WARNING: the level has too many ray fog volumes. {full}")),
-        (true, _) => Some(format!(
+        (false, true) => Some(format!(
+            "WARNING: the level has too many ray fog volumes. {full}"
+        )),
+        (true, _) => {
+            Some(format!(
             "WARNING: more than {max} ray fog volumes are in view. The {max} nearest the camera \
              are drawn and {dropped} others are left out.{}",
             if rows_full { format!(" {full}") } else { String::new() }
-        )),
+        ))
+        }
     }
 }
 
@@ -1027,11 +1027,7 @@ impl RenderPass for RayFogPass {
         self.debug_mode = mode;
     }
 
-    fn declare_frame_demands(
-        &mut self,
-        _ctx: &PrepareContext,
-        demands: &mut Demands<'_>,
-    ) {
+    fn declare_frame_demands(&mut self, _ctx: &PrepareContext, demands: &mut Demands<'_>) {
         let maps = !self.quiet && self.reads_maps();
         if let Some(reader) = &self.media_reach {
             reader.set(if maps {

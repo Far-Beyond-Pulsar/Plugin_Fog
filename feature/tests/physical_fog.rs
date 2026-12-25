@@ -1,13 +1,13 @@
 //! Execute production WGSL and the real pass, not a CPU copy of its equations.
 #[path = "support/read_fog.rs"]
 mod read_fog;
-use read_fog::ReadFog;
 use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
 use helio_core::{CommandRecorder, GpuCameraUniforms, SceneBufferProjection, SceneInput};
 use helio_pass_volumetric_fog::host_rows::{
     GlobalFogComponent, LocalFogVolumeComponent, VolumetricFogSettingsComponent,
 };
 use helio_pass_volumetric_fog::VolumetricFogPass;
+use read_fog::ReadFog;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
@@ -1018,7 +1018,10 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
     let blocker = producer.clear_depth.clone();
     graph.add_pass(Box::new(producer));
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
-    graph.add_pass(Box::new(ReadFog::new(pipeline(&device, &shader, "main"), output.clone())));
+    graph.add_pass(Box::new(ReadFog::new(
+        pipeline(&device, &shader, "main"),
+        output.clone(),
+    )));
     graph.lock(160, 90);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -1227,7 +1230,10 @@ fn smooth_case(local: bool) {
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
-    graph.add_pass(Box::new(ReadFog::new(pipeline(&device, &shader, "main"), output.clone())));
+    graph.add_pass(Box::new(ReadFog::new(
+        pipeline(&device, &shader, "main"),
+        output.clone(),
+    )));
     graph.lock(1280, 720);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -1373,7 +1379,10 @@ fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
-    graph.add_pass(Box::new(ReadFog::new(pipeline(&device, &shader, "main"), output.clone())));
+    graph.add_pass(Box::new(ReadFog::new(
+        pipeline(&device, &shader, "main"),
+        output.clone(),
+    )));
     graph.lock(1280, 720);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -1620,10 +1629,11 @@ fn fog_under_an_even_light(extinction: f32, albedo: f32, anisotropy: f32) -> [f3
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
     graph.add_pass(Box::new(EvenAirLight::new(&device, &queue)));
-    graph.add_pass(Box::new(
-         VolumetricFogPass::new(&device),
-    ));
-    graph.add_pass(Box::new(ReadFog::new(pipeline(&device, &shader, "main"), output.clone())));
+    graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
+    graph.add_pass(Box::new(ReadFog::new(
+        pipeline(&device, &shader, "main"),
+        output.clone(),
+    )));
     graph.lock(320, 180);
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
