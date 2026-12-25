@@ -190,7 +190,7 @@ fn build(
             );
             let rot = Quat::from_euler(
                 glam::EulerRot::YXZ,
-                rnd() * 6.28,
+                rnd() * std::f32::consts::TAU,
                 (rnd() - 0.5) * 0.8,
                 (rnd() - 0.5) * 0.8,
             );
