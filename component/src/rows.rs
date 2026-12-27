@@ -155,9 +155,105 @@ const _: () = assert!(
         == helio_pass_volumetric_fog::scene_rows::LOCAL_FOG_SOURCE_ROW_BYTES
 );
 
+// Smoke and wisps move on the frame clock: with a still camera and no edit,
+// only an animated-content registration keeps a realtime viewport drawing
+// them. One per class, as a registration watches one class's changes.
+
+fn drifting_medium(medium: &MediumProps) -> bool {
+    medium.mode == FogMode::Smoke && medium.extinction > 0.0
+}
+
+/// An enabled fog of billowing smoke.
+pub fn global_smoke_live(world: &pulsar_scenedb::World) -> bool {
+    world.query::<&GlobalFogComponent>().any(|(instance, fog)| {
+        fog.enabled
+            && drifting_medium(&fog.medium)
+            && pulsar_scene_model::attachments::is_enabled(world, instance)
+    })
+}
+
+/// An enabled local volume of billowing smoke.
+pub fn local_smoke_live(world: &pulsar_scenedb::World) -> bool {
+    world
+        .query::<&LocalFogVolumeComponent>()
+        .any(|(instance, fog)| {
+            fog.enabled
+                && drifting_medium(&fog.medium)
+                && pulsar_scene_model::attachments::is_enabled(world, instance)
+        })
+}
+
+/// An enabled ray fog volume whose wisps drift.
+pub fn wisps_live(world: &pulsar_scenedb::World) -> bool {
+    world
+        .query::<&RayFogVolumeComponent>()
+        .any(|(instance, volume)| {
+            volume.enabled
+                && volume.wispy
+                && volume.density > 0.0
+                // The march moves them by `drift * wisp_speed + wind * wind_follow`.
+                && ((volume.wisp_speed > 0.0 && volume.drift != [0.0; 3]) || volume.wind_follow > 0.0)
+                && pulsar_scene_model::attachments::is_enabled(world, instance)
+        })
+}
+
+pub fn watch_global_fog(world: &pulsar_scenedb::World) -> pulsar_scenedb::ChangeCursor {
+    world.open_change_cursor::<GlobalFogComponent>()
+}
+
+pub fn watch_local_fog(world: &pulsar_scenedb::World) -> pulsar_scenedb::ChangeCursor {
+    world.open_change_cursor::<LocalFogVolumeComponent>()
+}
+
+pub fn watch_ray_volumes(world: &pulsar_scenedb::World) -> pulsar_scenedb::ChangeCursor {
+    world.open_change_cursor::<RayFogVolumeComponent>()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_smoke_and_drifting_wisps_keep_the_viewport_drawing() {
+        let mut world = pulsar_scenedb::World::new();
+        let (owner, entity) = (world.spawn(), world.spawn());
+        world.insert(
+            entity,
+            pulsar_scene_model::attachments::ComponentOwner::new(owner, true),
+        );
+        let mut fog = GlobalFogComponent::default();
+        world.insert(entity, fog.clone());
+        assert!(!global_smoke_live(&world), "even fog holds still");
+        fog.medium.mode = FogMode::Smoke;
+        fog.medium.extinction = 0.1;
+        world.insert(entity, fog.clone());
+        assert!(global_smoke_live(&world));
+
+        let mut local = LocalFogVolumeComponent::default();
+        local.medium = fog.medium.clone();
+        world.insert(entity, local);
+        assert!(local_smoke_live(&world));
+
+        let mut volume = RayFogVolumeComponent {
+            enabled: true,
+            wispy: true,
+            wisp_speed: 0.0,
+            drift: [0.0; 3],
+            wind_follow: 0.0,
+            ..Default::default()
+        };
+        world.insert(entity, volume.clone());
+        assert!(!wisps_live(&world), "wisps that do not move");
+        volume.drift = [1.0, 0.0, 0.0];
+        world.insert(entity, volume.clone());
+        assert!(!wisps_live(&world), "a drift at no speed");
+        volume.wisp_speed = 0.4;
+        world.insert(entity, volume);
+        assert!(wisps_live(&world));
+
+        pulsar_scene_model::attachments::set_enabled(&mut world, entity, false);
+        assert!(!wisps_live(&world) && !global_smoke_live(&world) && !local_smoke_live(&world));
+    }
 
     #[test]
     fn rows_have_the_documented_word_counts() {

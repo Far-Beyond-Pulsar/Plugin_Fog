@@ -2,7 +2,7 @@
 //! dedicated server is built without it.
 
 use engine_backend::scene::SceneRowsRegistration;
-use engine_backend::subsystems::render::RenderFeatureRegistration;
+use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 
 /// The volumetric fog settings from the project's `fog` settings.
 fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
@@ -32,6 +32,26 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "fog.ray_rows",
         register_columns: fog_component::ray_fog::register_columns,
         derivation: Some(fog_component::ray_fog::derivation),
+    });
+
+    // Smoke and drifting wisps move on the frame clock.
+    p.add(AnimatedContentRegistration {
+        origin: p.origin(),
+        name: "fog.global_smoke",
+        watch: fog_component::watch_global_fog,
+        animated: fog_component::global_smoke_live,
+    });
+    p.add(AnimatedContentRegistration {
+        origin: p.origin(),
+        name: "fog.local_smoke",
+        watch: fog_component::watch_local_fog,
+        animated: fog_component::local_smoke_live,
+    });
+    p.add(AnimatedContentRegistration {
+        origin: p.origin(),
+        name: "fog.ray_wisps",
+        watch: fog_component::watch_ray_volumes,
+        animated: fog_component::wisps_live,
     });
 
     // The volumetric medium and its composite, configured from the project's
