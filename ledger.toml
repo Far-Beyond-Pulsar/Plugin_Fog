@@ -350,3 +350,13 @@ disposition = "keep: the wind the ray-fog medium drifts in"
 target_contract = ".agents/RAY_FOG_PLAN.md"
 test = "none: no named test covers this row yet"
 status = "unverified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/fog/component/src/rows.rs"
+count = 3
+owner = "fog_component::rows"
+disposition = "keep: opens the cursors for the plugin root's AnimatedContent watches (src/rendering.rs), so a still view draws only while something of the kind moves"
+target_contract = "Phase 5; 04-state-notifications.md"
+test = "plugins/vendor/fog/component/src/rows.rs (only_smoke_and_drifting_wisps_keep_the_viewport_drawing)"
+status = "verified"
