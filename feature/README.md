@@ -131,6 +131,14 @@ the CPU: the sun's and a lamp's light are typically within 15% (at worst 1.5 tim
 the sky's within 8% (at worst 1.4 times, deep in dense, dark, forward fog). Below a height fog's froxel the ground is not known:
 it counts as much fog as above. `single_scattering` turns all of this off.
 
+## Ray fog: what dims the sun past its casters
+
+With `ray_fog.sun_shading` (on by default) every march multiplies a sun sample by the terrain's sun occlusion and by the
+frame's sun transmittance (clouds), the two terms the volumetric fog's shafts take. On the shadow-map march the
+terrain's page tables are one storage buffer more: a device that binds only eight goes without them and the Problems
+panel says so. `ray_fog.sun_texel_mm_0` to `_3` and `ray_fog.sun_tile_0` to `_3` are the sun cascades' texel (mm) and
+tile (texels) as solved, where the march reads the maps.
+
 ## Ray fog: the sun's maps on the ray tier
 
 With ray queries, ray fog tests the acceleration structure, which holds no stored

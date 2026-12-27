@@ -9,6 +9,10 @@
 //!use coarse_sun_visibility
 //!use ray_fog_map_reach
 //!use ray_fog_light_reach
+//!use sun_occlusion
+//!use sun_transmittance
+//!use ray_fog_sun_terrain
+//!use ray_fog_sun_clouds
 //!use helio_foliage_wind
 
 // ── Ray fog: resolve and march ───────────────────────────────────────────────
@@ -36,6 +40,11 @@
 // (`//!use ray_fog_light_reach`): the shadow maps' (`ray_fog_mapped.wgsl` over
 // `ray_fog_maps.wgsl`, one comparison a step against the dynamic and the static
 // casters), or a ray a step against the frame's meshes (`ray_fog_rays.wgsl`).
+//
+// A sun is also dimmed by what neither holds, as the volumetric fog's shafts
+// are: the terrain's sun occlusion (`//!use ray_fog_sun_terrain`) and the media
+// above and in the scene, clouds first (`//!use ray_fog_sun_clouds`). Each is 1
+// where the setting is off.
 
 const MAX_GLOBAL_ROWS: u32 = 8u;
 const MAX_VOLUMES: u32 = 64u;
@@ -90,6 +99,10 @@ struct RayFogGlobals {
     nonfinite_slot: u32,
     // 0, or what to draw in place of the fog (`debug_colour`).
     debug_view: u32,
+    // The stats counters of the sun's four cascades: a texel's side in mm and the
+    // tile's side in texels (`report_sun_cascades`, where the maps are read).
+    cascade_texel_slots: vec4<u32>,
+    cascade_tile_slots: vec4<u32>,
 }
 
 struct GlobalRow {
@@ -549,6 +562,10 @@ fn add_light(light: GpuLight, p: vec3<f32>, weight: f32, aniso: f32, gain: vec3<
     if max(arrival.radiance.x, max(arrival.radiance.y, arrival.radiance.z)) <= 0.0 { return; }
     var visibility = light_visibility(light, p);
     if visibility.x < 0.0 { return; }
+    if is_sun && any(visibility > vec3<f32>(0.0)) {
+        let from_eye = p - cameras[0].position_near.xyz;
+        visibility *= sun_terrain(from_eye) * sun_clouds(arrival.L, from_eye);
+    }
     if is_sun && g.flutter > 0.0 {
         // Leaves move: a slow noise dims the light by up to `flutter`.
         let f = noise_at(p * 0.043 + vec3<f32>(g.time * 0.021, 0.0, g.time * 0.017)).r;
@@ -737,6 +754,8 @@ fn cs_march(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         atomicStore(&wg_rays_cut, 0u);
         atomicStore(&wg_nonfinite, 0u);
     }
+    // Once a view: the cascades the shafts are read from, as solved this frame.
+    if all(gid.xy == vec2<u32>(0u)) { report_sun_cascades(); }
     workgroupBarrier();
     let inside = all(gid.xy < g.low_size);
     if inside {
