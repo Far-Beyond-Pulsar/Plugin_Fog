@@ -26,6 +26,8 @@ const HALF_MAX: f32 = 65504.0;
 /// The stats slot the march counts its non-finite pixels in (after the eight
 /// the other counters take).
 const NONFINITE_SLOT: u32 = 8;
+/// The slot the march adds all four cascades' tile sides to.
+const TILES_SLOT: u32 = 15;
 
 fn half(bits: u16) -> f32 {
     let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
@@ -195,6 +197,9 @@ struct March {
     pixels: Vec<[f32; 4]>,
     /// Pixels it counted as not a number.
     nonfinite: u32,
+    /// The sun cascades' texels as counted, mm, and the sum of their tiles.
+    texel_mm: [u32; 4],
+    tiles: u32,
 }
 
 /// The resolve and the march of one sun over a global row, against the sky and
@@ -206,11 +211,29 @@ fn march(gpu: &Gpu, sun: GpuLight, row: RayFogRow) -> March {
 
 /// [`march`] under the frame's sky `sky` (`SkyFrame`).
 fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
+    march_with(gpu, sun, row, sky, None, None)
+}
+
+/// [`march_under`] with, where `media` is given, the sun's transmittance read
+/// through media that take that optical depth from it everywhere, and where
+/// `faces` is, a shadow atlas with those face rows.
+fn march_with(
+    gpu: &Gpu,
+    sun: GpuLight,
+    row: RayFogRow,
+    sky: &[u8],
+    media: Option<f32>,
+    faces: Option<&[u8]>,
+) -> March {
     let module = helio_core::shader::module_with(
         &gpu.device,
         "Ray Fog bad inputs",
         MARCH,
-        &RayFogPass::march_snippets(),
+        &RayFogPass::with_sun_terms(
+            RayFogPass::march_snippets().to_vec(),
+            false,
+            media.is_some(),
+        ),
     );
     let pipeline = |entry: &str| {
         gpu.device
@@ -228,17 +251,19 @@ fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
     // `RayFogGlobals`, 32 words: stat slots 0..4, grid, frame, 16 steps, 120 m,
     // then the other counters' slots.
-    let mut globals = [0_u32; 32];
+    let mut globals = [0_u32; 40];
     globals[8..16].copy_from_slice(&[0, 1, 2, 3, SIDE, SIDE, SIDE * 4, SIDE * 4]);
     globals[18] = 16;
     globals[22] = 4;
     globals[23] = 120.0_f32.to_bits();
     globals[25..29].copy_from_slice(&[5, 6, 7, NONFINITE_SLOT]);
+    globals[32..36].copy_from_slice(&[9, 10, 11, 12]);
+    globals[36..40].copy_from_slice(&[TILES_SLOT; 4]);
 
     let cameras = gpu.buffer(bytemuck::cast_slice(&cameras()), storage);
     let globals = gpu.buffer(bytemuck::cast_slice(&globals), wgpu::BufferUsages::UNIFORM);
     let lights = gpu.buffer(bytemuck::bytes_of(&sun), storage);
-    let matrices = gpu.buffer(&[0; 96], storage);
+    let matrices = gpu.buffer(faces.unwrap_or(&[0; 96]), storage);
     let global_rows = gpu.buffer(bytemuck::bytes_of(&row), storage);
     let volume_rows = gpu.buffer(&[0; 160], storage);
     let resolved = gpu.buffer(&vec![0; (8 + 64 + 512 + 64 + 8) * 4], storage);
@@ -252,9 +277,44 @@ fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     };
+    let side = if faces.is_some() { 2 } else { 1 };
     let atlas = gpu
-        .texture([1, 1, 1], wgpu::TextureFormat::Depth32Float, binding)
+        .texture([side, side, 1], wgpu::TextureFormat::Depth32Float, binding)
         .create_view(&array);
+    // `SunTransmittanceFrame`, 44 floats: the high part alone, along a sun straight
+    // overhead, its two cascades a texel each and wider than the march. A high
+    // texel's w is an optical depth taken at any depth.
+    let mut transmittance = [0.0_f32; 44];
+    transmittance[0..4].copy_from_slice(&[1.0, 0.0, 0.0, 1.0]);
+    transmittance[4..8].copy_from_slice(&[0.0, 0.0, 1.0, 0.0]);
+    transmittance[8..12].copy_from_slice(&[0.0, -1.0, 0.0, 1.0]);
+    transmittance[15] = 1000.0;
+    transmittance[19] = 1000.0;
+    let transmittance = gpu.buffer(
+        bytemuck::cast_slice(&transmittance),
+        wgpu::BufferUsages::UNIFORM,
+    );
+    let texel = [0, 0, 0, to_half(media.unwrap_or(0.0))];
+    let media_map = gpu.texture(
+        [2, 1, 1],
+        wgpu::TextureFormat::Rgba16Float,
+        binding | wgpu::TextureUsages::COPY_DST,
+    );
+    gpu.queue.write_texture(
+        media_map.as_image_copy(),
+        bytemuck::cast_slice(&[texel; 2]),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(16),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 2,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    let media_view = media_map.create_view(&Default::default());
     let depth = gpu
         .texture(
             [SIDE * 4, SIDE * 4, 1],
@@ -315,6 +375,8 @@ fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
         (16, stats.as_entire_binding()),
         (17, wind.as_entire_binding()),
         (22, sky.as_entire_binding()),
+        (25, transmittance.as_entire_binding()),
+        (26, view(&media_view)),
     ];
     // The pipelines' own layouts hold only what each entry point uses.
     let group = |pipeline: &wgpu::ComputePipeline, used: &[u32]| {
@@ -332,7 +394,11 @@ fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
         })
     };
     let resolve_group = group(&resolve, &[0, 1, 2, 8, 9, 10, 16, 22]);
-    let march_group = group(&march, &(0..22).collect::<Vec<_>>());
+    let mut marched: Vec<u32> = (0..22).collect();
+    if media.is_some() {
+        marched.extend([25, 26]);
+    }
+    let march_group = group(&march, &marched);
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     for (pipeline, group) in [(&resolve, &resolve_group), (&march, &march_group)] {
         let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -344,6 +410,8 @@ fn march_under(gpu: &Gpu, sun: GpuLight, row: RayFogRow, sky: &[u8]) -> March {
     March {
         pixels,
         nonfinite: words[NONFINITE_SLOT as usize],
+        texel_mm: [words[9], words[10], words[11], words[12]],
+        tiles: words[TILES_SLOT as usize],
     }
 }
 
@@ -557,4 +625,75 @@ fn a_non_finite_texel_never_enters_the_history() {
         assert!(finite(&out), "{out:?}");
         assert!(out.iter().all(|p| (p[0] - 2.0).abs() < 1e-2), "{out:?}");
     }
+}
+
+/// Media between a point and the sun (clouds) dim the sun's shafts there, as
+/// they dim the volumetric fog's.
+#[test]
+fn clouds_dim_the_suns_shafts() {
+    let Some(gpu) = Gpu::new() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let no_sky = [0; helio_frame_api::lighting::sky::SKY_FRAME_BYTES as usize];
+    let under = |media| {
+        march_with(
+            &gpu,
+            sun([1.0; 3], 3.0),
+            RayFogRow::default(),
+            &no_sky,
+            media,
+            None,
+        )
+    };
+    let bare = under(None);
+    let clear = under(Some(0.0));
+    let overcast = under(Some(50.0));
+    for ((bare, clear), overcast) in bare.pixels.iter().zip(&clear.pixels).zip(&overcast.pixels) {
+        assert!(bare[0] > 0.0, "{bare:?}");
+        assert!(
+            (clear[0] / bare[0] - 1.0).abs() < 0.01,
+            "{clear:?} {bare:?}"
+        );
+        assert!(overcast[0] < bare[0] * 1e-3, "{overcast:?} {bare:?}");
+    }
+}
+
+/// The statistics give each sun cascade's texel as its face row solved it: an
+/// orthographic radius over the tile.
+#[test]
+fn the_cascade_texels_are_read_from_the_solved_faces() {
+    let Some(gpu) = Gpu::new() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    const TILE: u32 = 1024;
+    // `LightMatrix`: the matrix, the atlas rectangle, then the policy (its z the tile).
+    let mut faces = Vec::new();
+    for radius in [8.0_f32, 40.0, 250.0, 500.0] {
+        let view = Mat4::look_at_rh(
+            glam::Vec3::new(30.0, 4000.0, -20.0),
+            glam::Vec3::new(30.0, 0.0, -20.0),
+            glam::Vec3::Z,
+        );
+        let proj = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 8000.0);
+        faces.extend_from_slice(bytemuck::cast_slice(&(proj * view).to_cols_array()));
+        faces.extend_from_slice(bytemuck::cast_slice(&[0.0_f32; 4]));
+        faces.extend_from_slice(bytemuck::cast_slice(&[0_u32, 0, TILE, 2]));
+    }
+    // A sun holds six faces: the two past the cascades are not projections.
+    faces.resize(6 * 96, 0);
+    let mut light = sun([1.0; 3], 3.0);
+    light.shadow_index = 0;
+    let no_sky = [0; helio_frame_api::lighting::sky::SKY_FRAME_BYTES as usize];
+    let answer = march_with(
+        &gpu,
+        light,
+        RayFogRow::default(),
+        &no_sky,
+        None,
+        Some(&faces),
+    );
+    assert_eq!(answer.texel_mm, [16, 78, 488, 977]);
+    assert_eq!(answer.tiles, 4 * TILE);
 }

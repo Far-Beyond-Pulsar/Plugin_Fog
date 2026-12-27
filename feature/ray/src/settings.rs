@@ -123,6 +123,13 @@ pub static RAY_FOG: Group = Group {
             true,
             "Point and spot lights light the ray fog in local volumes",
         ),
+        toggle(
+            "sun_shading",
+            "Ray Fog Sun Shading",
+            "Lights",
+            true,
+            "Clouds and terrain that block the sun also dim its shafts, as they dim volumetric fog's",
+        ),
         number(
             "temporal_blend",
             "Ray Fog Responsiveness",
@@ -168,6 +175,9 @@ pub struct RayFogSettings {
     /// either way.
     pub sun_maps: bool,
     pub local_lights: bool,
+    /// A sun is also dimmed by the terrain's sun occlusion and the frame's sun
+    /// transmittance (clouds), as the volumetric fog's shafts are.
+    pub sun_shading: bool,
     pub temporal_blend: f32,
     pub flutter: f32,
 }
@@ -198,6 +208,7 @@ impl RayFogSettings {
             },
             sun_maps: settings.bool("sun_maps"),
             local_lights: settings.bool("local_lights"),
+            sun_shading: settings.bool("sun_shading"),
             temporal_blend: settings.number("temporal_blend") as f32,
             flutter: settings.number("flutter") as f32,
         }

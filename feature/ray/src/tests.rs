@@ -391,6 +391,73 @@ fn the_traced_march_validates_on_both_binding_tiers() {
     }
 }
 
+/// The terrain's sun occlusion and the clouds' shadow reach every march that
+/// asks, and only one that asks binds them: by default every tier does, as the
+/// volumetric fog's shafts do.
+#[test]
+fn every_march_takes_the_same_sun_terms() {
+    assert!(crate::RayFogSettings::default().sun_shading);
+    let traced_source = crate::pass::march_rt_source(helio_mats::MaterialBindingConfig {
+        mode: helio_mats::MaterialBindingMode::Expanded,
+        max_textures: 16,
+    });
+    let tiers = [
+        (
+            MARCH_SHADER.to_string(),
+            RayFogPass::march_snippets().to_vec(),
+        ),
+        (
+            MARCH_SHADER.to_string(),
+            RayFogPass::march_coarse_snippets(),
+        ),
+        (traced_source.clone(), RayFogPass::march_rt_snippets(false)),
+        (traced_source, RayFogPass::march_rt_snippets(true)),
+    ];
+    for (source, base) in tiers {
+        for (terrain, clouds) in [(false, false), (true, false), (false, true), (true, true)] {
+            let snippets = RayFogPass::with_sun_terms(base.clone(), terrain, clouds);
+            validates(&source, &snippets);
+            let march = helio_core::shader::resolve_with(&source, &snippets).into_owned();
+            assert!(march.contains("sun_terrain(from_eye) * sun_clouds(arrival.L, from_eye)"));
+            assert_eq!(march.contains("var sun_occlusion_maps"), terrain);
+            assert_eq!(march.contains("var sun_transmittance_map"), clouds);
+        }
+    }
+}
+
+/// The terrain's page tables are one more storage buffer: a device at wgpu's
+/// default limit marches the maps without them and says so.
+#[test]
+fn the_terrain_term_is_bound_only_within_the_storage_buffer_limit() {
+    use crate::pass::{terrain_fits, terrain_refused_warning, terrain_storage_buffers};
+    let storage_buffers = |base: Vec<helio_core::shader::ShaderSnippet>| {
+        let snippets = RayFogPass::with_sun_terms(base, true, true);
+        let resolved = helio_core::shader::resolve_with(MARCH_SHADER, &snippets);
+        let module = naga::front::wgsl::parse_str(resolved.as_ref()).expect("parses");
+        module
+            .global_variables
+            .iter()
+            .filter(|(_, v)| matches!(v.space, naga::AddressSpace::Storage { .. }))
+            .count() as u32
+    };
+    assert_eq!(
+        storage_buffers(RayFogPass::march_snippets().to_vec()),
+        terrain_storage_buffers(false)
+    );
+    assert_eq!(
+        storage_buffers(RayFogPass::march_coarse_snippets()),
+        terrain_storage_buffers(true)
+    );
+    assert!(!terrain_fits(&wgpu::Limits::default(), false));
+    let at = |limit| wgpu::Limits {
+        max_storage_buffers_per_shader_stage: limit,
+        ..wgpu::Limits::default()
+    };
+    assert!(terrain_fits(&at(9), false) && !terrain_fits(&at(10), true));
+    assert!(terrain_fits(&at(11), true));
+    assert!(terrain_refused_warning(8).starts_with("WARNING: "));
+}
+
 /// Casters outside the acceleration structure (stored foliage) reach the ray
 /// tier's fog only through the sun's maps: off by default, and when on, a sun
 /// sample is compared against them after the rays, never instead of them.

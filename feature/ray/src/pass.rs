@@ -20,6 +20,7 @@ use helio_core::{
 };
 use helio_frame_api::gbuffer;
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET};
+use helio_frame_api::lighting::sun_transmittance;
 use helio_frame_api::media;
 
 use crate::{RayFogSettings, RAY_FOG_GLOBAL_ROWS, RAY_FOG_VOLUME_ROWS, RAY_FOG_WIND_ROWS};
@@ -41,6 +42,8 @@ pub(crate) struct RayFogPorts {
     sun_occlusion_maps: Port<Texture>,
     sun_occlusion_frame: Port<Buffer>,
     sun_occlusion_pages: Port<Buffer>,
+    sun_transmittance_map: Port<Texture>,
+    sun_transmittance_frame: Port<Buffer>,
     occluders: helio_mesh_api::RayOccluderPorts,
     /// The casters traced instead of drawn into the sun's maps, as a coarse
     /// map (`helio_light_api::COARSE_SUN_FRAME`); read only by a pass built
@@ -77,6 +80,9 @@ impl Ports for RayFogPorts {
                 .optional("sun_occlusion_frame", helio_light_api::SUN_OCCLUSION_FRAME),
             sun_occlusion_pages: io
                 .optional("sun_occlusion_pages", helio_light_api::SUN_OCCLUSION_PAGES),
+            sun_transmittance_map: io.optional("sun_transmittance_map", sun_transmittance::MAP),
+            sun_transmittance_frame: io
+                .optional("sun_transmittance_frame", sun_transmittance::FRAME),
             occluders: helio_mesh_api::RayOccluderPorts::declare(io, scene),
             coarse_frame: io.optional("coarse_sun_frame", helio_light_api::COARSE_SUN_FRAME),
             coarse_map: io.optional("coarse_sun_map", helio_light_api::COARSE_SUN_MAP),
@@ -139,6 +145,20 @@ const STAT_PROVIDER_MAPS: &str = "ray_fog.provider_maps";
 const STAT_PROVIDER_RAYS: &str = "ray_fog.provider_rays";
 /// Grid pixels whose scattering was not a number (a broken light or row).
 const STAT_NONFINITE: &str = "ray_fog.nonfinite";
+/// The first sun's cascades where the maps are read: a texel's side in mm and
+/// the tile's side in texels, nearest cascade first (views add).
+const STAT_CASCADE_TEXEL: [&str; 4] = [
+    "ray_fog.sun_texel_mm_0",
+    "ray_fog.sun_texel_mm_1",
+    "ray_fog.sun_texel_mm_2",
+    "ray_fog.sun_texel_mm_3",
+];
+const STAT_CASCADE_TILE: [&str; 4] = [
+    "ray_fog.sun_tile_0",
+    "ray_fog.sun_tile_1",
+    "ray_fog.sun_tile_2",
+    "ray_fog.sun_tile_3",
+];
 
 /// The shader's `Resolved`, in bytes: eight words, the light counts and lists, the volumes,
 /// the air before each sun.
@@ -185,6 +205,32 @@ pub(crate) fn coarse_refused_warning(limit: u32) -> String {
     )
 }
 
+/// Storage buffers the maps march binds with the terrain's sun occlusion: its
+/// eight and the occlusion's page tables, and the coarse sun map's two where it
+/// is read.
+pub(crate) const fn terrain_storage_buffers(coarse: bool) -> u32 {
+    if coarse {
+        COARSE_STORAGE_BUFFERS + 1
+    } else {
+        9
+    }
+}
+
+/// Whether a device with `limits` can bind the maps march with the terrain's sun
+/// occlusion.
+pub(crate) fn terrain_fits(limits: &wgpu::Limits, coarse: bool) -> bool {
+    limits.max_storage_buffers_per_shader_stage >= terrain_storage_buffers(coarse)
+}
+
+/// The Problems panel's line when the device cannot bind the terrain's sun
+/// occlusion beside the march's other buffers.
+pub(crate) fn terrain_refused_warning(limit: u32) -> String {
+    format!(
+        "WARNING: ray fog's sun shafts ignore terrain the shadow maps do not hold on this GPU, \
+         which binds {limit} storage buffers per shader stage. Clouds still dim them."
+    )
+}
+
 /// The Problems panel's line when pixels were dropped as not a number.
 pub(crate) fn nonfinite_warning(pixels: u64) -> Option<String> {
     (pixels > 0).then(|| {
@@ -197,7 +243,7 @@ pub(crate) fn nonfinite_warning(pixels: u64) -> Option<String> {
 const SCATTER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const NOISE_TILE: u32 = 64;
 
-/// The shader's `RayFogGlobals` (128 bytes).
+/// The shader's `RayFogGlobals` (160 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
@@ -222,6 +268,8 @@ struct Globals {
     nonfinite_slot: u32,
     debug_view: u32,
     _pad: [u32; 2],
+    cascade_texel_slots: [u32; 4],
+    cascade_tile_slots: [u32; 4],
 }
 
 /// The temporal shader's `TemporalParams` (16 bytes).
@@ -287,7 +335,8 @@ const MAPS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use ray_fog_map_reach", "../shaders/ray_fog_maps.wgsl");
 const NO_MAPS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::shader::ShaderSnippet::new(
     "//!use ray_fog_map_reach",
-    "fn map_reach(light: GpuLight, p: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }\n",
+    "fn map_reach(light: GpuLight, p: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }\n\
+     fn report_sun_cascades() {}\n",
 );
 /// `light_reach` from the shadow maps alone, and by rays.
 const MAPPED_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
@@ -302,12 +351,31 @@ const COARSE_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snipp
 const RAYS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!("//!use ray_fog_light_reach", "../shaders/ray_fog_rays.wgsl");
 
+/// What dims a sun past its casters, and what stands for each where it is not read.
+const TERRAIN_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use ray_fog_sun_terrain",
+    "../shaders/ray_fog_sun_terrain.wgsl"
+);
+const NO_TERRAIN_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::shader::ShaderSnippet::new(
+        "//!use ray_fog_sun_terrain",
+        "fn sun_terrain(p: vec3<f32>) -> f32 { return 1.0; }\n",
+    );
+const CLOUDS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use ray_fog_sun_clouds",
+    "../shaders/ray_fog_sun_clouds.wgsl"
+);
+const NO_CLOUDS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::shader::ShaderSnippet::new(
+    "//!use ray_fog_sun_clouds",
+    "fn sun_clouds(toward: vec3<f32>, p: vec3<f32>) -> f32 { return 1.0; }\n",
+);
+
 /// The march with its light traced ([`RayFogPass::march_rt_snippets`]): the one
 /// march shader, declaring what the rays meet, on a device whose material
 /// textures are bound as `binding`.
 pub(crate) fn march_rt_source(binding: helio_mats::MaterialBindingConfig) -> String {
     format!(
-        "enable wgpu_ray_query;\n{}//!use light_rays\n//!use sun_occlusion\n{}\n{}",
+        "enable wgpu_ray_query;\n{}//!use light_rays\n{}\n{}",
         helio_mats::vg_alpha::module_header(binding),
         helio_mesh_api::RayOccluders::bindings_wgsl(
             binding,
@@ -322,7 +390,7 @@ pub(crate) fn march_rt_source(binding: helio_mats::MaterialBindingConfig) -> Str
 enum LightReach {
     /// By the frame's shadow maps.
     Maps,
-    /// By rays against its meshes, and the terrain's sun occlusion.
+    /// By rays against its meshes.
     Rays {
         occluders: Box<helio_mesh_api::RayOccluders>,
     },
@@ -438,6 +506,12 @@ pub struct RayFogPass {
     /// The device's storage buffer limit where it refused the coarse sun march,
     /// for [`coarse_refused_warning`].
     coarse_refused: Option<u32>,
+    /// The march reads the terrain's sun occlusion
+    /// ([`RayFogSettings::sun_shading`], and the device can bind it).
+    terrain: bool,
+    /// The device's storage buffer limit where it refused the terrain's sun
+    /// occlusion, for [`terrain_refused_warning`].
+    terrain_refused: Option<u32>,
     /// The maps' readers' say in how far the sun's cascades reach.
     media_reach: Option<helio_light_api::MediaReach>,
 
@@ -581,7 +655,7 @@ fn half_to_f32(bits: u16) -> f32 {
 
 impl RayFogPass {
     /// The snippets the march's shader reads on the shadow-atlas path.
-    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 9] {
+    pub fn march_snippets() -> [helio_core::shader::ShaderSnippet; 11] {
         [
             helio_frame_api::media::SNIPPET,
             helio_light_api::LIGHT_LIST_SNIPPET,
@@ -592,7 +666,33 @@ impl RayFogPass {
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
             helio_light_api::SHADOW_VISIBILITY_SNIPPET,
             helio_foliage_api::WIND_SNIPPET,
+            NO_TERRAIN_SNIPPET,
+            NO_CLOUDS_SNIPPET,
         ]
+    }
+
+    /// `snippets` (one of the `march_*snippets`, which leave the sun undimmed)
+    /// reading the terrain's sun occlusion and the frame's sun transmittance as
+    /// asked.
+    pub fn with_sun_terms(
+        mut snippets: Vec<helio_core::shader::ShaderSnippet>,
+        terrain: bool,
+        clouds: bool,
+    ) -> Vec<helio_core::shader::ShaderSnippet> {
+        for (asked, real, library) in [
+            (
+                terrain,
+                TERRAIN_SNIPPET,
+                helio_light_api::SUN_OCCLUSION_SNIPPET,
+            ),
+            (clouds, CLOUDS_SNIPPET, sun_transmittance::SNIPPET),
+        ] {
+            if asked {
+                snippets.retain(|snippet| snippet.marker != real.marker);
+                snippets.extend([real, library]);
+            }
+        }
+        snippets
     }
 
     /// [`Self::march_snippets`] with the coarse sun map's lookup.
@@ -624,9 +724,10 @@ impl RayFogPass {
             helio_light_api::LIGHT_LIST_SNIPPET,
             SKY_SNIPPET,
             helio_light_api::LIGHT_RAY_SNIPPET,
-            helio_light_api::SUN_OCCLUSION_SNIPPET,
             helio_foliage_api::WIND_SNIPPET,
             RAYS_SNIPPET,
+            NO_TERRAIN_SNIPPET,
+            NO_CLOUDS_SNIPPET,
         ]);
         if sun_maps {
             snippets.extend([
@@ -655,9 +756,9 @@ impl RayFogPass {
         Self::build(device, settings, LightReach::Maps, true)
     }
 
-    /// Its light is cut by rays against the frame's meshes and the terrain's
-    /// sun occlusion; the sun's shadow maps are read only when
-    /// [`RayFogSettings::sun_maps`] asks. The device has ray queries.
+    /// Its light is cut by rays against the frame's meshes; the sun's shadow
+    /// maps are read only when [`RayFogSettings::sun_maps`] asks. The device has
+    /// ray queries.
     pub fn traced(device: &wgpu::Device, queue: &wgpu::Queue, settings: RayFogSettings) -> Self {
         let reach = LightReach::Rays {
             occluders: Box::new(helio_mesh_api::RayOccluders::new(
@@ -682,6 +783,13 @@ impl RayFogPass {
         let coarse_refused = (coarse && !coarse_sun_fits(&limits))
             .then_some(limits.max_storage_buffers_per_shader_stage);
         let coarse = coarse && coarse_refused.is_none();
+        // Only the maps march is near the limit: a ray-query device binds far more.
+        let terrain_capped = settings.sun_shading
+            && matches!(reach, LightReach::Maps)
+            && !terrain_fits(&limits, coarse);
+        let terrain = settings.sun_shading && !terrain_capped;
+        let terrain_refused = terrain_capped.then_some(limits.max_storage_buffers_per_shader_stage);
+        let clouds = settings.sun_shading;
         let compute = wgpu::ShaderStages::COMPUTE;
         let ro = wgpu::BufferBindingType::Storage { read_only: true };
         let rw = wgpu::BufferBindingType::Storage { read_only: false };
@@ -714,17 +822,21 @@ impl RayFogPass {
                 device,
                 "Ray Fog March",
                 helio_core::include_wgsl!("../shaders/ray_fog_march.wgsl"),
-                &if coarse {
-                    Self::march_coarse_snippets()
-                } else {
-                    Self::march_snippets().to_vec()
-                },
+                &Self::with_sun_terms(
+                    if coarse {
+                        Self::march_coarse_snippets()
+                    } else {
+                        Self::march_snippets().to_vec()
+                    },
+                    terrain,
+                    clouds,
+                ),
             ),
             LightReach::Rays { .. } => helio_core::shader::module_with(
                 device,
                 "Ray Fog March",
                 &march_rt_source(helio_mats::MaterialBindingConfig::for_device(device)),
-                &Self::march_rt_snippets(settings.sun_maps),
+                &Self::with_sun_terms(Self::march_rt_snippets(settings.sun_maps), terrain, clouds),
             ),
         };
         let d2_array = wgpu::TextureViewDimension::D2Array;
@@ -744,11 +856,17 @@ impl RayFogPass {
             buffer_entry(17, compute, ro),
             buffer_entry(22, compute, uniform),
         ];
-        if let LightReach::Rays { .. } = &reach {
+        if terrain {
             march_entries.extend([
                 buffer_entry(3, compute, uniform),
                 texture_entry(4, compute, float(false), d2),
                 buffer_entry(5, compute, ro),
+            ]);
+        }
+        if clouds {
+            march_entries.extend([
+                buffer_entry(25, compute, uniform),
+                texture_entry(26, compute, float(false), d2),
             ]);
         }
         if reach.reads_maps(&settings) {
@@ -909,6 +1027,8 @@ impl RayFogPass {
             reach,
             coarse,
             coarse_refused,
+            terrain,
+            terrain_refused,
             media_reach: None,
             noise_pipeline,
             noise_layout,
@@ -1071,6 +1191,9 @@ impl RenderPass for RayFogPass {
             self.coarse_refused
                 .filter(|_| !self.quiet)
                 .map(coarse_refused_warning),
+            self.terrain_refused
+                .filter(|_| !self.quiet)
+                .map(terrain_refused_warning),
             volume_warning(self.volumes_dropped, self.volume_rows_full),
             nonfinite_warning(self.nonfinite_pixels),
         ]
@@ -1166,6 +1289,8 @@ impl RenderPass for RayFogPass {
 
         // Statistics: the GPU's counters, and what the CPU knows.
         let maps_read = self.reads_maps();
+        let mut cascade_texel_slots = [helio_core::stats::CAPACITY - 1; 4];
+        let mut cascade_tile_slots = [helio_core::stats::CAPACITY - 1; 4];
         let (stats_buffer, slots, rays_cut_slot, volume_slots, nonfinite_slot) = match ctx.stats() {
             Some(stats) => {
                 stats.add_named(STAT_GRID, u64::from(low[0]) * u64::from(low[1]));
@@ -1174,6 +1299,10 @@ impl RenderPass for RayFogPass {
                 }
                 if matches!(self.reach, LightReach::Rays { .. }) {
                     stats.add_named(STAT_PROVIDER_RAYS, 1);
+                }
+                if maps_read {
+                    cascade_texel_slots = STAT_CASCADE_TEXEL.map(|name| stats.slot(name).index());
+                    cascade_tile_slots = STAT_CASCADE_TILE.map(|name| stats.slot(name).index());
                 }
                 let latest = stats.latest();
                 self.volumes_dropped = latest.get(STAT_VOLUMES_DROPPED).unwrap_or(0);
@@ -1222,6 +1351,8 @@ impl RenderPass for RayFogPass {
             nonfinite_slot,
             debug_view: debug_view_of(self.debug_mode),
             _pad: [0; 2],
+            cascade_texel_slots,
+            cascade_tile_slots,
         };
         ctx.queue
             .write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -1240,14 +1371,21 @@ impl RenderPass for RayFogPass {
         let wind = ctx.buffer(self.io.wind);
         let sky_frame = ctx.buffer(self.io.sky_frame);
 
-        // What the rays read: bindings 3 to 5 and the traced scene's own group.
-        let sun_occlusion = matches!(self.reach, LightReach::Rays { .. }).then(|| {
+        // What dims the sun: bindings 3 to 5 the terrain, 25 and 26 the media.
+        let sun_occlusion = self.terrain.then(|| {
             (
                 ctx.view(self.io.sun_occlusion_maps),
                 ctx.buffer(self.io.sun_occlusion_frame),
                 ctx.buffer(self.io.sun_occlusion_pages),
             )
         });
+        let sun_media = self.settings.sun_shading.then(|| {
+            (
+                ctx.view(self.io.sun_transmittance_map),
+                ctx.buffer(self.io.sun_transmittance_frame),
+            )
+        });
+        // What the rays read: the traced scene's own group.
         let occluders = match &self.reach {
             LightReach::Maps => None,
             LightReach::Rays { occluders } => Some(occluders.bind_group(ctx, &self.io.occluders)),
@@ -1257,6 +1395,10 @@ impl RenderPass for RayFogPass {
         if let Some((maps, frame, pages)) = &sun_occlusion {
             reach_buffers.extend([(3, frame), (5, pages)]);
             reach_views.push((4, maps));
+        }
+        if let Some((map, frame)) = &sun_media {
+            reach_buffers.push((25, frame));
+            reach_views.push((26, map));
         }
         // The sun's matrices and the two atlases, where the march reads them.
         let matrices = ctx.buffer(self.io.shadow_matrices);
