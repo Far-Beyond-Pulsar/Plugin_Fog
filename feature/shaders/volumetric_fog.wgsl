@@ -55,6 +55,10 @@
 /// Previous frame's scattering grid, for temporal reprojection.
 @group(0) @binding(7) var                scatter_history: texture_3d<f32>;
 @group(0) @binding(8) var                linear_samp:     sampler;
+/// The media given at points (fog_medium.wgsl).
+@group(0) @binding(30) var<uniform>      medium_grids:    array<MediumGrid, MOST_GRIDS>;
+@group(0) @binding(31) var               medium_tiles:    texture_3d<u32>;
+@group(0) @binding(32) var               medium_points:   texture_3d<f32>;
 /// rgb = in-scattered radiance * density, a = extinction.
 @group(0) @binding(9) var                scatter_out:     texture_storage_3d<rgba16float, write>;
 
@@ -264,7 +268,8 @@ fn cs_classify(@builtin(local_invocation_index) lid: u32) {
         if local_media[i].medium.enabled != 0u && local_medium_active(local_media[i]) {
             let bounds = hash_vector(hash_vector(hash_word(0x85ebca6bu, i), local_media[i].bounds_min),
                 local_media[i].bounds_max);
-            atomicAdd(&wg_light_hash, medium_hash_of(hash_word(bounds, bitcast<u32>(local_media[i].edge_fade)), local_media[i].medium));
+            let shape = hash_word(hash_word(bounds, bitcast<u32>(local_media[i].edge_fade)), local_media[i].grid);
+            atomicAdd(&wg_light_hash, medium_hash_of(shape, local_media[i].medium));
             let slot = atomicAdd(&wg_local_count, 1u);
             if slot < 64u { wg_local_rows[slot] = i; }
         }
@@ -460,6 +465,25 @@ fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) 
     return result;
 }
 
+/// The same for a medium given at points: its row's values scale those.
+fn add_grid_medium(accum: FogMedium, v: LocalMedium, p: vec3<f32>, shape: f32) -> FogMedium {
+    var result = accum;
+    let grid = v.grid - 1u;
+    let at = grid_place(grid, p);
+    let tiles = grid_tiles(grid, at);
+    if tiles.x == NO_TILE { return result; }
+    let held = tile_at(tiles.x, at);
+    let scale = finite_clamp(v.medium.extinction, 0.0, 10000.0) * shape;
+    let scattering = clamp(v.medium.albedo, vec3<f32>(0), vec3<f32>(1)) * held.rgb * scale;
+    result.extinction += held.a * scale;
+    result.albedo += scattering;
+    result.emissive += tile_at(tiles.y, at).rgb * shape;
+    let weight = dot(scattering, vec3<f32>(1.0 / 3.0));
+    result.anisotropy += finite_clamp(v.medium.anisotropy, -0.95, 0.95) * weight;
+    result.scattering_weight += weight;
+    return result;
+}
+
 fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     var m: FogMedium;
     for (var i = 0u; i < global_count(); i++) {
@@ -468,7 +492,10 @@ fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     }
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
-        if local_medium_active(v) { m = add_world_medium(m, v.medium, p, local_shape(p, v)); }
+        if !local_medium_active(v) { continue; }
+        let shape = local_shape(p, v);
+        if v.grid == 0u { m = add_world_medium(m, v.medium, p, shape); }
+        else if shape > 0.0 { m = add_grid_medium(m, v, p, shape); }
     }
     if m.extinction > 0.0 { m.albedo /= m.extinction; m.smoke = clamp(m.smoke / m.extinction, 0.0, 1.0); }
     if m.scattering_weight > 0.0 { m.anisotropy /= m.scattering_weight; }
@@ -507,17 +534,20 @@ fn local_media_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) ->
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
         if !local_medium_active(v) { continue; }
-        let segment = ray_box(p, dir, v.bounds_min.xyz, v.bounds_max.xyz, distance);
+        var segment = ray_box(p, dir, v.bounds_min.xyz, v.bounds_max.xyz, distance);
+        if v.grid != 0u && segment.y > segment.x {
+            let within = grid_span(v.grid - 1u, p, dir, distance);
+            segment = vec2<f32>(max(segment.x, within.x), min(segment.y, within.y));
+        }
         let length = segment.y - segment.x;
         if length <= 0.0 { continue; }
-        let config = world_config(v.medium);
-        if v.edge_fade <= 0.0 {
-            tau += global_optical_depth(config, v.medium.planet, p + dir * segment.x, dir, length, steps);
+        if v.edge_fade <= 0.0 && v.grid == 0u {
+            tau += global_optical_depth(world_config(v.medium), v.medium.planet, p + dir * segment.x, dir, length, steps);
         } else {
             let step = length / f32(steps);
             for (var j = 0u; j < steps; j++) {
                 let q = p + dir * (segment.x + (f32(j) + 0.5) * step);
-                tau += density_at(q, config, v.medium.planet) * local_shape(q, v) * step;
+                tau += local_density(q, v) * step;
             }
         }
     }

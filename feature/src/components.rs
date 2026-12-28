@@ -101,7 +101,10 @@ pub struct LocalFogVolumeRow {
     pub medium: [f32; 16],
     pub medium_planet: [f32; 4],
     pub edge_fade: f32,
-    pub _pad: [f32; 3],
+    /// What says what the medium is at each point (`grids::PlacedMedium`),
+    /// from 1; `medium` then scales that. 0: `medium` alone says it.
+    pub grid: u32,
+    pub _pad: [f32; 2],
 }
 
 // SAFETY: a `#[repr(C)]` bytemuck `Pod` row: no padding bytes, any bit
@@ -122,7 +125,8 @@ impl LocalFogVolumeRow {
             medium: [0.0; 16],
             medium_planet: [0.0; 4],
             edge_fade: 0.0,
-            _pad: [0.0; 3],
+            grid: 0,
+            _pad: [0.0; 2],
         };
         volume.set_medium(medium);
         volume

@@ -3,10 +3,11 @@
 mod read_fog;
 use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
 use helio_core::{CommandRecorder, GpuCameraUniforms, SceneBufferProjection, SceneInput};
+use helio_fog_api::{LiveMedium, MediumBlock, MediumPoint};
 use helio_pass_volumetric_fog::host_rows::{
     GlobalFogComponent, LocalFogVolumeComponent, VolumetricFogSettingsComponent,
 };
-use helio_pass_volumetric_fog::VolumetricFogPass;
+use helio_pass_volumetric_fog::{PlacedMedium, VolumetricFogPass, LIVE_MEDIA, MOST_GRIDS};
 use read_fog::ReadFog;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -76,15 +77,24 @@ fn group(
     pipeline: &wgpu::ComputePipeline,
     entries: &[(u32, &wgpu::Buffer)],
 ) -> wgpu::BindGroup {
+    group_with(device, pipeline, entries, &[])
+}
+fn group_with(
+    device: &wgpu::Device,
+    pipeline: &wgpu::ComputePipeline,
+    buffers: &[(u32, &wgpu::Buffer)],
+    others: &[wgpu::BindGroupEntry<'_>],
+) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &entries
+        entries: &buffers
             .iter()
             .map(|(binding, b)| wgpu::BindGroupEntry {
                 binding: *binding,
                 resource: b.as_entire_binding(),
             })
+            .chain(others.iter().cloned())
             .collect::<Vec<_>>(),
     })
 }
@@ -93,6 +103,47 @@ fn run(cmds: &mut CommandRecorder<'_>, pipeline: &wgpu::ComputePipeline, bg: &wg
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, bg, &[]);
     pass.dispatch_workgroups(1, 1, 1);
+}
+/// The bindings of the media given at points, with none there.
+struct NoGrids {
+    grids: wgpu::Buffer,
+    tiles: wgpu::TextureView,
+    points: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+}
+impl NoGrids {
+    fn new(device: &wgpu::Device) -> Self {
+        let texture = |format| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d::default(),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D3,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+                .create_view(&Default::default())
+        };
+        Self {
+            grids: buffer(device, &[0; 80 * MOST_GRIDS], wgpu::BufferUsages::UNIFORM),
+            tiles: texture(wgpu::TextureFormat::Rg16Uint),
+            points: texture(wgpu::TextureFormat::Rgba16Float),
+            sampler: device.create_sampler(&Default::default()),
+        }
+    }
+    fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
+        [
+            (8, wgpu::BindingResource::Sampler(&self.sampler)),
+            (30, self.grids.as_entire_binding()),
+            (31, wgpu::BindingResource::TextureView(&self.tiles)),
+            (32, wgpu::BindingResource::TextureView(&self.points)),
+        ]
+        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+    }
 }
 fn floats(bytes: &[u8]) -> Vec<f32> {
     bytemuck::cast_slice(bytes).to_vec()
@@ -428,6 +479,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     let indirect = buffer(&device, &[0; 40], storage);
     let resolved = buffer(&device, &[0; 64], storage);
     let output = buffer(&device, &[0; 64], storage);
+    let no_grids = NoGrids::new(&device);
     let sample = |world: &pulsar_scenedb::World| {
         world.flush_gpu_mirror(&queue);
         let handle = |name| {
@@ -464,7 +516,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
                 (15, &l.buffer),
             ],
         );
-        let probe_bg = group(
+        let probe_bg = group_with(
             &device,
             &probe,
             &[
@@ -475,6 +527,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
                 (15, &l.buffer),
                 (20, &output),
             ],
+            &no_grids.entries(),
         );
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&fog, 0, None);
@@ -724,7 +777,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
             "{}\n{}",
             helio_pass_volumetric_fog::shader_source(),
             r#"
-@group(0) @binding(30) var<storage, read_write> probes: array<vec4<f32>, 6>;
+@group(0) @binding(40) var<storage, read_write> probes: array<vec4<f32>, 6>;
 @compute @workgroup_size(1) fn probe_point_shadow() {
     let points = array<vec3<f32>,6>(vec3<f32>(2,0,0),vec3<f32>(-2,0,0),vec3<f32>(0,2,0),vec3<f32>(0,-2,0),vec3<f32>(0,0,2),vec3<f32>(0,0,-2));
     for (var i = 0u; i < 6u; i++) {
@@ -787,7 +840,7 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
         (12, &indices),
         (14, &global),
         (15, &local),
-        (30, &output),
+        (40, &output),
     ]
     .iter()
     .map(|(binding, b)| wgpu::BindGroupEntry {
@@ -833,6 +886,8 @@ fn point_shadow_cube_matches_real_matrix_producer_and_shadow_strength_adapter() 
         binding: 21,
         resource: wgpu::BindingResource::TextureView(&glass_view),
     });
+    let no_grids = NoGrids::new(&device);
+    entries.extend(no_grids.entries());
     // No terrain's sun occlusion: an empty atlas, a frame of none, no pages.
     let no_occlusion = device
         .create_texture(&wgpu::TextureDescriptor {
@@ -1434,22 +1489,30 @@ fn smooth_case(local: bool) {
 /// Renders `poses` (camera positions looking down -Z, previous-frame matrices
 /// supplied correctly) and returns the four sampled columns of the last frame.
 fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
+    let row = helio_pass_volumetric_fog::LocalFogVolumeRow::new(
+        [-half, -half, -60.],
+        [half, half, -6.],
+        helio_pass_volumetric_fog::GlobalFogRow {
+            extinction: 0.15,
+            ..Default::default()
+        },
+    );
+    render_volume(poses, jitter, row, None)
+}
+
+fn render_volume(
+    poses: &[glam::Vec3],
+    jitter: bool,
+    row: helio_pass_volumetric_fog::LocalFogVolumeRow,
+    live: Option<PlacedMedium>,
+) -> Vec<f32> {
+    let live = live.map(|placed| Arc::new(vec![placed]));
     let (device, queue) = gpu();
     let mut scene = scene(device.clone(), queue.clone());
     let (mut world, mirror) = world(&scene);
     let entity = world.spawn();
     let settings = world.spawn();
-    world.insert(
-        entity,
-        LocalFogVolumeComponent::from(helio_pass_volumetric_fog::LocalFogVolumeRow::new(
-            [-half, -half, -60.],
-            [half, half, -6.],
-            helio_pass_volumetric_fog::GlobalFogRow {
-                extinction: 0.15,
-                ..Default::default()
-            },
-        )),
-    );
+    world.insert(entity, LocalFogVolumeComponent::from(row));
     world.insert(
         settings,
         VolumetricFogSettingsComponent {
@@ -1566,11 +1629,85 @@ fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
                 content_generation: scene.frame,
             },
         ))));
+        if let Some(live) = &live {
+            let mut payloads = helio_core::ScenePayloads::default();
+            payloads.insert(&LIVE_MEDIA, live.clone());
+            scene.projection.set_payloads(payloads);
+        }
         scene.frame += 1;
         graph.execute(&mut scene, &target, &target).unwrap();
         columns = floats(&read(&device, &queue, &output));
     }
     columns
+}
+
+/// A block whose points are all the same.
+fn even_block(at: [u32; 3], scattering: f32, extinction: f32, glow: [f32; 3]) -> MediumBlock {
+    let points =
+        |colour, fourth| vec![MediumPoint::new(colour, fourth); MediumBlock::POINTS].into();
+    MediumBlock {
+        at,
+        points: points([scattering; 3], extinction),
+        glow: Some(points(glow, 0.0)),
+    }
+}
+
+/// Smoke given at points looks as the same smoke in a box does, and there is
+/// none where it has no blocks: here only the nearer half of the grid, turned
+/// upside down.
+#[test]
+fn smoke_given_at_points_looks_like_a_box_of_it() {
+    use helio_pass_volumetric_fog::{GlobalFogRow, LocalFogVolumeRow};
+    let glow = [0.02, 0.01, 0.0];
+    let medium = |extinction, albedo, emission| GlobalFogRow {
+        extinction,
+        albedo: [albedo; 3],
+        emission,
+        ..Default::default()
+    };
+    let poses = [glam::Vec3::ZERO; 8];
+    let boxed = LocalFogVolumeRow::new([-9., -9., -33.], [9., 9., -6.], medium(0.15, 0.6, glow));
+    let boxed = render_volume(&poses, false, boxed, None);
+    let blocks =
+        [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[x, y]| even_block([x, y, 0], 0.09, 0.15, glow));
+    let placed = PlacedMedium {
+        grid: 7,
+        position: glam::DVec3::new(0., 0., -33.),
+        rotation: glam::DQuat::from_rotation_x(std::f64::consts::PI),
+        medium: LiveMedium {
+            edges: [[9., 0., 0.], [0., 9., 0.], [0., 0., 27.]],
+            side: 2,
+            blocks: blocks.into(),
+        },
+    };
+    let mut row =
+        LocalFogVolumeRow::new([-9., -9., -60.], [9., 9., -6.], medium(1.0, 1.0, [0.0; 3]));
+    row.grid = 7;
+    let given = render_volume(&poses, false, row, Some(placed));
+    let worst = given
+        .iter()
+        .zip(&boxed)
+        .map(|(given, boxed)| (given - boxed).abs())
+        .fold(0.0, f32::max);
+    // Blue is the lamp's light alone, red has the glow too.
+    let most = |colour| {
+        boxed
+            .iter()
+            .skip(colour)
+            .step_by(4)
+            .copied()
+            .fold(0.0, f32::max)
+    };
+    let (most, lit) = (most(0), most(2));
+    let through = (0..4)
+        .map(|c| boxed[(c * 256 + 127) * 4 + 3])
+        .fold(1.0, f32::min);
+    eprintln!("worst difference {worst} of {most} ({lit} lit), {through} gets through");
+    assert!(
+        lit > 0.01 && most > 1.1 * lit && through < 0.5,
+        "the smoke is seen"
+    );
+    assert!(worst < 0.004 * most.max(0.25), "{worst}");
 }
 
 /// A camera dollying through fog must converge to what a static camera at the

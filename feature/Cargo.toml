@@ -10,6 +10,7 @@ default = ["gpu"]
 # The passes. Without it the crate is its rows' plain data: what a dedicated
 # server's components take their values from.
 gpu = [
+    "dep:helio-fog-api",
     "dep:helio-light-api",
     "dep:helio-mesh-api",
     "dep:helio-mats",
@@ -28,6 +29,8 @@ gpu = [
 host-rows = ["gpu", "dep:helio-components", "dep:pulsar_scenedb_derive", "dep:serde_json"]
 
 [dependencies]
+# The media that other plugins simulate.
+helio-fog-api = { workspace = true, optional = true }
 helio-light-api = { workspace = true, optional = true }
 # What the shafts' rays meet, in a graph without shadow maps.
 helio-mesh-api = { workspace = true, optional = true }

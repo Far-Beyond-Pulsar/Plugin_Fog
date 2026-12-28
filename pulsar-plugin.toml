@@ -9,6 +9,7 @@ enabled_by_default = true
 provides = [
   { id = "pulsar.fog.classes", kind = "class", members = ["GlobalFogComponent", "LocalFogVolumeComponent", "RayFogComponent", "RayFogVolumeComponent"], version = 1 },
   { id = "pulsar.fog.rows", kind = "buffer", members = ["global_fog_media", "local_fog_media", "volumetric_fog_settings", "ray_fog_global", "ray_fog_volumes", "ray_fog_wind"] },
+  { id = "pulsar.fog.api", kind = "api", members = ["helio-fog-api"], version = 1 },
 ]
 # Optional: without the lights the volumetric pass runs on the frame's stand-in.
 # Ray fog's ray queries read the meshes' ray rows and the materials' cut-outs,

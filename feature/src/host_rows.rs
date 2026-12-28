@@ -74,10 +74,12 @@ pub struct LocalFogVolumeComponent {
     #[gpu]
     pub edge_fade: f32,
     #[gpu]
-    pub _pad: [f32; 3],
+    pub grid: u32,
+    #[gpu]
+    pub _pad: [f32; 2],
 }
 
-same_layout!(LocalFogVolumeComponent, crate::LocalFogVolumeRow, crate::LOCAL_FOG_MEDIA, "local_fog_media"; bounds_min, bounds_max, medium, medium_planet, edge_fade, _pad);
+same_layout!(LocalFogVolumeComponent, crate::LocalFogVolumeRow, crate::LOCAL_FOG_MEDIA, "local_fog_media"; bounds_min, bounds_max, medium, medium_planet, edge_fade, grid, _pad);
 
 /// GPU-resolved per-view scalability. Match `view_id` to the u32 bits in
 /// Camera.jitter_frame.w; u32::MAX is a fallback for every view. Exact matches

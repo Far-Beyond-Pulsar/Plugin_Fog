@@ -37,6 +37,7 @@ pub struct LocalFogSourceRow {
     /// The medium's `planet` (its last four words).
     #[gpu]
     pub planet: [f32; 4],
+    /// The edge fade, then the bits of `LocalFogVolumeRow::grid`.
     #[gpu]
     pub edge_fade: [f32; 4],
 }
@@ -64,7 +65,7 @@ impl LocalFogSourceRow {
             size: [fog.size[0], fog.size[1], fog.size[2], 0.0],
             medium: read(bytemuck::cast_slice(&words[..16])),
             planet: read(bytemuck::cast_slice(&words[16..])),
-            edge_fade: [fog.edge_fade.max(0.0), 0.0, 0.0, 0.0],
+            edge_fade: [fog.edge_fade.max(0.0), f32::from_bits(fog.grid), 0.0, 0.0],
         }
     }
 }
@@ -172,13 +173,13 @@ pub fn global_smoke_live(world: &pulsar_scenedb::World) -> bool {
     })
 }
 
-/// An enabled local volume of billowing smoke.
+/// An enabled local volume of billowing smoke, or of smoke that is simulated.
 pub fn local_smoke_live(world: &pulsar_scenedb::World) -> bool {
     world
         .query::<&LocalFogVolumeComponent>()
         .any(|(instance, fog)| {
             fog.enabled
-                && drifting_medium(&fog.medium)
+                && (fog.grid != 0 || drifting_medium(&fog.medium))
                 && pulsar_scene_model::attachments::is_enabled(world, instance)
         })
 }

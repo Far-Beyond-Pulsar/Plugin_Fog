@@ -28,6 +28,11 @@ const LISTED: u32 = 64u;
 @group(0) @binding(7) var<storage, read_write> listed: ActiveRows;
 // x: this tracer's id.
 @group(0) @binding(8) var<uniform> tracer: vec4<u32>;
+// The media given at points (fog_medium.wgsl).
+@group(0) @binding(10) var<uniform> medium_grids: array<MediumGrid, MOST_GRIDS>;
+@group(0) @binding(11) var medium_tiles: texture_3d<u32>;
+@group(0) @binding(12) var medium_points: texture_3d<f32>;
+@group(0) @binding(13) var linear_samp: sampler;
 
 // Media rows are indexed by entity, mostly holes: one group lists the live
 // ones ahead of the rays.
@@ -71,9 +76,11 @@ fn fall(p: vec3<f32>, dir: vec3<f32>, planet: vec4<f32>, drop: f32) -> f32 {
 // scale height at a time: a walk may take a new bound wherever it stands.
 fn fog_walk(ray: SceneRay, m: WorldMedium, from_t: f32, to_t: f32, seed: u32, box: LocalMedium, boxed: bool) -> f32 {
     var config = world_config(m);
-    let peak = config.fog_density * select(1.0, SMOKE_PEAK, m.mode == 2u);
+    var peak = config.fog_density * select(1.0, SMOKE_PEAK, m.mode == 2u);
+    let in_grid = boxed && box.grid != 0u;
+    if in_grid { peak = config.fog_density * medium_grids[box.grid - 1u].high.w; }
     if peak <= 0.0 { return -1.0; }
-    let falloff = select(config.fog_height_falloff, 0.0, m.mode == FOG_MODE_UNIFORM);
+    let falloff = select(config.fog_height_falloff, 0.0, m.mode == FOG_MODE_UNIFORM || in_grid);
     var t = from_t;
     for (var i = 0u; i < FOG_WALK_STEPS && t < to_t; i++) {
         var most = peak;
@@ -101,8 +108,8 @@ fn fog_walk(ray: SceneRay, m: WorldMedium, from_t: f32, to_t: f32, seed: u32, bo
         }
         t = next;
         let q = ray.origin + ray.dir * t;
-        var density = density_at(q, config, m.planet);
-        if boxed { density *= local_shape(q, box); }
+        var density: f32;
+        if boxed { density = local_density(q, box); } else { density = density_at(q, config, m.planet); }
         if medium_unit(seed, 2u * i + 1u) * most < density { return t; }
     }
     return -1.0;
@@ -138,6 +145,10 @@ fn fog_met(ray: SceneRay, end: f32, any_will_do: bool) -> FogMeeting {
             m = box.medium;
             if !local_medium_active(box) { continue; }
             part = ray_box(ray.origin, ray.dir, box.bounds_min.xyz, box.bounds_max.xyz, reach);
+            if box.grid != 0u && part.y > part.x {
+                let within = grid_span(box.grid - 1u, ray.origin, ray.dir, reach);
+                part = vec2<f32>(max(part.x, within.x), min(part.y, within.y));
+            }
         } else {
             m = global_media[row];
             if !world_medium_active(m) { continue; }
@@ -146,11 +157,17 @@ fn fog_met(ray: SceneRay, end: f32, any_will_do: bool) -> FogMeeting {
         if t < 0.0 { continue; }
         reach = t;
         let extinction = finite_clamp(m.extinction, 0.0, 10000.0);
-        met = FogMeeting(t, SceneMedium(
-            clamp(m.albedo, vec3<f32>(0.0), vec3<f32>(1.0)),
-            finite_clamp(m.anisotropy, -0.95, 0.95),
-            max(m.emission, vec3<f32>(0.0)) / extinction,
-        ));
+        var albedo = clamp(m.albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+        var glow = max(m.emission, vec3<f32>(0.0)) / extinction;
+        if boxed && box.grid != 0u {
+            let at = grid_place(box.grid - 1u, ray.origin + ray.dir * t);
+            let tiles = grid_tiles(box.grid - 1u, at);
+            let held = tile_at(tiles.x, at);
+            let stops = max(held.a, 1e-6);
+            albedo *= clamp(held.rgb / stops, vec3<f32>(0.0), vec3<f32>(1.0));
+            glow = tile_at(tiles.y, at).rgb / (stops * extinction);
+        }
+        met = FogMeeting(t, SceneMedium(albedo, finite_clamp(m.anisotropy, -0.95, 0.95), glow));
         if any_will_do { break; }
     }
     return met;

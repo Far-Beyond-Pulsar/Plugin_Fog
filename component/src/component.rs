@@ -140,6 +140,10 @@ pub struct LocalFogVolumeComponent {
     /// Inward fade from the world AABB boundary, in metres.
     #[property(min = 0.0, max = 1000.0, step = 0.1, category = "Volume")]
     pub edge_fade: f32,
+    /// What another plugin simulates fills it
+    /// ([`helio_fog_api::LiveMedium`]): which of the frame's, from 1.
+    #[serde(skip)]
+    pub grid: u32,
     #[sub_props]
     #[serde(flatten)]
     pub medium: MediumProps,
@@ -151,6 +155,7 @@ impl Default for LocalFogVolumeComponent {
             enabled: true,
             size: [10.0; 3],
             edge_fade: 0.0,
+            grid: 0,
             medium: MediumProps::default(),
         }
     }

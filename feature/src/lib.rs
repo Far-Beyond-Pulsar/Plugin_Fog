@@ -44,6 +44,8 @@
 
 #[cfg(feature = "gpu")]
 pub mod feature;
+#[cfg(feature = "gpu")]
+pub mod grids;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
 #[cfg(feature = "gpu")]
@@ -56,6 +58,8 @@ pub mod rays;
 pub mod scene_rows;
 #[cfg(feature = "gpu")]
 pub use feature::FogFeature;
+#[cfg(feature = "gpu")]
+pub use grids::{PlacedMedium, LIVE_MEDIA, MOST_GRIDS};
 #[cfg(feature = "gpu")]
 pub use scene_rows::FogRowSources;
 
@@ -274,6 +278,8 @@ pub(crate) struct FogPorts {
     global_media: Port<Buffer>,
     local_media: Port<Buffer>,
     view_settings: Port<Buffer>,
+    /// What of the local media is given at points.
+    live_media: Opt<Value<Vec<PlacedMedium>>>,
     shadow_atlas: Opt<Texture>,
     static_shadow_atlas: Opt<Texture>,
     shadow_transmittance: Port<Texture>,
@@ -307,6 +313,7 @@ impl Ports for FogPorts {
             global_media,
             local_media,
             view_settings,
+            live_media: io.payload(LIVE_MEDIA),
             shadow_atlas: io.maybe("shadow_atlas", helio_light_api::SHADOW_ATLAS),
             static_shadow_atlas: io
                 .maybe("static_shadow_atlas", helio_light_api::STATIC_SHADOW_ATLAS),
@@ -354,6 +361,8 @@ pub struct VolumetricFogPass {
     /// the froxels are lit in mid-air past the farthest surface, and a sample
     /// outside its cascade reads as lit.
     media_reach: Option<(helio_light_api::MediaReach, f32)>,
+    /// The media given at points, the graph's.
+    grids: grids::Grids,
     timing_query: Option<wgpu::QuerySet>,
     classify_pipeline: helio_core::shader::DeferredCompute,
     resolve_pipeline: helio_core::shader::DeferredCompute,
@@ -408,6 +417,7 @@ pub struct VolumetricFogPass {
     inject_bg: [Option<wgpu::BindGroup>; 2],
     inject_bg_key: Option<[wgpu::Buffer; 8]>,
     inject_shadow: Option<InjectViews>,
+    inject_grids: Option<grids::GridViews>,
     integrate_g0_bg: Option<wgpu::BindGroup>,
     integrate_bg: [Option<wgpu::BindGroup>; 2],
 
@@ -489,6 +499,12 @@ impl VolumetricFogPass {
     /// Tells `clock` how far the smoke has moved each frame.
     pub fn with_clock(mut self, clock: rays::FogClock) -> Self {
         self.clock = clock;
+        self
+    }
+
+    /// Reads the media given at points from `grids`, which the fog's rays do too.
+    pub fn with_grids(mut self, grids: grids::Grids) -> Self {
+        self.grids = grids;
         self
     }
 
@@ -664,6 +680,18 @@ impl VolumetricFogPass {
             uniform(28), // and its table
             tex3d(27),   // the light the air holds
             tex3d(7),    // scatter history
+            uniform(30), // the media given at points
+            wgpu::BindGroupLayoutEntry {
+                binding: 31,
+                visibility: cv,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            tex3d(32),
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
                 visibility: cv,
@@ -928,6 +956,7 @@ impl VolumetricFogPass {
             quiet: false,
             medium_last_frame: true,
             media_reach: None,
+            grids: grids::Grids::default(),
             timing_query: None,
             classify_pipeline,
             resolve_pipeline,
@@ -961,6 +990,7 @@ impl VolumetricFogPass {
             inject_bg: [None, None],
             inject_bg_key: None,
             inject_shadow: None,
+            inject_grids: None,
             integrate_g0_bg: None,
             integrate_bg: [None, None],
             frame: 0,
@@ -1053,6 +1083,7 @@ impl RenderPass for VolumetricFogPass {
 
     fn diagnostics(&self) -> Option<String> {
         light_cut_warning(self.light_count.count)
+            .or_else(|| left_out_warning(self.grids.left_out()))
     }
 
     fn declare_frame_demands(&mut self, _ctx: &PrepareContext, demands: &mut Demands<'_>) {
@@ -1081,6 +1112,12 @@ impl RenderPass for VolumetricFogPass {
             self.history_valid = false;
             return Ok(());
         }
+        let live = ctx.try_value(self.io.live_media);
+        self.grids.prepare(
+            (ctx.device, ctx.queue),
+            (ctx.frame_num, ctx.world_origin),
+            live.as_deref().map_or(&[], |live| &live[..]),
+        );
         self.frame = ctx.frame_num as u32;
         self.time += ctx.delta_time.max(0.0);
         self.clock.set(self.time);
@@ -1317,6 +1354,10 @@ impl RenderPass for VolumetricFogPass {
             ));
         }
 
+        let grids = self.grids.views(ctx.device);
+        if self.inject_grids.as_ref() != Some(&grids) {
+            self.inject_bg = [None, None];
+        }
         if self.inject_bg[write_idx].is_none() {
             let mut entries = vec![
                 wgpu::BindGroupEntry {
@@ -1416,6 +1457,20 @@ impl RenderPass for VolumetricFogPass {
                     resource: wgpu::BindingResource::TextureView(&self.scatter_view[write_idx]),
                 },
             ];
+            entries.extend([
+                wgpu::BindGroupEntry {
+                    binding: 30,
+                    resource: grids.grids.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 31,
+                    resource: wgpu::BindingResource::TextureView(&grids.tiles),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 32,
+                    resource: wgpu::BindingResource::TextureView(&grids.points),
+                },
+            ]);
             if self.occluders.is_some() {
                 entries.retain(|entry| !SHADOW_MAP_BINDINGS.contains(&entry.binding));
             }
@@ -1425,6 +1480,7 @@ impl RenderPass for VolumetricFogPass {
                     layout: &self.inject_bgl,
                     entries: &entries,
                 }));
+            self.inject_grids = Some(grids);
         }
 
         if self.integrate_g0_bg.is_none() {
@@ -1635,6 +1691,14 @@ fn light_cut_warning(count: u32) -> Option<String> {
             "WARNING: a crowded fog cell reads only the first {FOG_MAX_FROXEL_LIGHTS} fog lights. \
              {count} lights scatter in the fog; turn off fog light on some of them."
         )
+    })
+}
+
+/// The report of a frame with more smoke than there is room for.
+#[cfg(feature = "gpu")]
+fn left_out_warning(blocks: usize) -> Option<String> {
+    (blocks > 0).then(|| {
+        format!("WARNING: {blocks} blocks of simulated smoke are not shown: more is in the scene than fits.")
     })
 }
 
