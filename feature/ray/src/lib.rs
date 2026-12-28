@@ -4,7 +4,7 @@
 //! behind it and adds no ambient or sky glow, so it cannot wash a picture out or
 //! impair vision. A global kind (one row per view) and a local kind (volumes:
 //! box, sphere, ellipsoid, uniform or wispy). Plan and decisions:
-//! `.agents/RAY_FOG_PLAN.md`.
+//! `docs/public/docs/engine-dev/rendering/ray-fog.md`.
 //!
 //! - [`RayFogRow`], [`RayFogVolumeRow`]: the rows the march reads (this crate
 //!   owns their layout; the fog component crate asserts its source rows match).
