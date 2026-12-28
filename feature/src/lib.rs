@@ -62,6 +62,8 @@ pub mod rays;
 #[cfg(feature = "gpu")]
 pub mod scene_rows;
 #[cfg(feature = "gpu")]
+pub mod shadow;
+#[cfg(feature = "gpu")]
 pub mod wisps;
 #[cfg(feature = "gpu")]
 pub use feature::FogFeature;

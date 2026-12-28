@@ -30,8 +30,14 @@ drawn, its settings and its editor UI. The engine and Helio do not know it by na
   (`feature/src/march.rs`): a step of 14 cm or more along each pixel's ray, at half the picture's size, as a layer of
   the frame's media, because a froxel is metres deep and would blur it. A block may also say how it moves and how
   torn it is (`MediumBlock::flow`): wisps finer than its points then go with it, and take nothing from it. A flame is
-  a medium that gives light; it lights the picture through the fog and not the surfaces around it. At most 128 cubes
-  and 1,024 blocks at a time; past them the Problems panel says so. Used by `pulsar.fluids`.
+  a medium that gives light; it lights the picture through the fog, and what simulates it gives the lights plugin the
+  light it throws on the surfaces around it (`helio_light_api::LiveLight`). At most 128 cubes and 1,024 blocks at a
+  time; past them the Problems panel says so. Used by `pulsar.fluids`.
+- **Their shadow** (`feature/src/shadow.rs`): each is drawn into the frame's map of what the media in the scene let
+  through of the sun (`helio_frame_api::lighting::sun_transmittance`), as where it begins and ends along the light and
+  how much it stops, so the ground, the water, other media and what rays meet are under its smoke, out to 256 m from
+  the camera. The froxels march it toward the sun themselves, and take from that map only what is in front of it. A
+  local volume that is not simulated casts none.
 - **Ray fog** (`feature/ray`): selected ray fog volumes are outlined in the viewport
   (`fog.ray_volume_guides`). Where a graph publishes a coarse sun map (`impostors.fog_shadows`, off by default), the
   march that reads the shadow maps is also shadowed by the traced distant trees; the ray-query march is unchanged.
@@ -55,6 +61,7 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 
 | Node kind | Title | Default placement |
 |---|---|---|
+| `helio.pass.fog_shadow` | Fog: Shadow Of Smoke | Scene Prep, after the lights place the map; draws only while a medium is simulated |
 | `helio.pass.volumetric_fog` | Fog: Volumetric | Media slot, order 0 |
 | `helio.pass.ray_fog` | Fog: Ray Fog | Media slot, order 20 (only while ray fog is on) |
 

@@ -1,12 +1,18 @@
 //! Fog as a feature: the volumetric medium, at the frame's media slot. It is
 //! published as the frame's integrated medium (`helio_frame_api::media`),
 //! which the frame's media composite puts over the scene colour. The media given
-//! at points ([`crate::LIVE_MEDIA`]) are a layer of their own.
+//! at points ([`crate::LIVE_MEDIA`]) are a layer of their own, and cast a shadow
+//! ([`crate::shadow`]).
+
+use std::sync::Arc;
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
+use helio_frame_api::lighting::sun_transmittance::{self, LOW_MEDIA_ORDER};
 use helio_frame_api::rays::stream::RegisterRayTracer;
 use helio_frame_api::{air_light, media, FrameNode, Slot};
 
+use crate::grids::Grids;
+use crate::shadow::{FogShadowPass, FogShadowPorts};
 use crate::{FogSettings, VolumetricFogPass, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
 
 /// The scene buffers its medium comes from.
@@ -25,11 +31,31 @@ impl Feature for FogFeature {
     fn register(&self, registrar: &mut FeatureRegistrar<'_>) {
         // What shader hot reload may swap without rebuilding the graph.
         registrar.swappable::<VolumetricFogPass>();
+        registrar.swappable::<FogShadowPass>();
         registrar.consumes(helio_light_api::SCENE_LIGHTS);
         registrar.consumes(GLOBAL_FOG_MEDIA);
         registrar.consumes(LOCAL_FOG_MEDIA);
         registrar.consumes(crate::VOLUMETRIC_FOG_SETTINGS);
         registrar.medium_tracer(crate::rays::tracer());
+        registrar.prepare(Arc::new(|env| sun_transmittance::casts(env, LIVE_ROWS)));
+        registrar.node(
+            pass_node(
+                "fog_shadow",
+                "Fog: Shadow Of Smoke",
+                "Passes: Scene Prep",
+                "Draws the shadow that simulated smoke casts from the sun.",
+                |build| {
+                    let maps = sun_transmittance::request(build);
+                    let grids = build.env.shared(Grids::default).clone();
+                    let pass = FogShadowPass::new(build.env.device, maps, grids);
+                    build.graph.add_pass(Box::new(pass));
+                    Ok(())
+                },
+            )
+            .with_ports::<FogShadowPorts>()
+            .once_per_frame()
+            .in_slot(Slot::Prepare, LOW_MEDIA_ORDER + 10),
+        );
         registrar.node(
             pass_node(
                 "volumetric_fog",
@@ -52,7 +78,7 @@ impl Feature for FogFeature {
                     let mut pass = pass
                         .with_settings(build.env.device, &settings)
                         .with_clock(build.env.shared(crate::rays::FogClock::default).clone())
-                        .with_grids(build.env.shared(crate::grids::Grids::default).clone());
+                        .with_grids(build.env.shared(Grids::default).clone());
                     if !helio_light_api::shadows_traced(build.env) {
                         // Untraced, the froxels read the maps out to the fog's distance, against
                         // the sky too. A view row may ask for another distance, which only the

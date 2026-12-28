@@ -157,7 +157,7 @@ impl FogRaysPass {
 }
 
 /// Reads the media given at points.
-fn point_sampler() -> wgpu::SamplerDescriptor<'static> {
+pub(crate) fn point_sampler() -> wgpu::SamplerDescriptor<'static> {
     wgpu::SamplerDescriptor {
         label: Some("Fog rays points"),
         mag_filter: wgpu::FilterMode::Linear,
