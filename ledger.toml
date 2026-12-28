@@ -228,8 +228,8 @@ key = "ray_fog_global"
 producers = ["RayFogComponent"]
 consumers = ["helio-pass-ray-fog"]
 owner = "plugins/vendor/fog/component"
-disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (.agents/RAY_FOG_PLAN.md)"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (docs/public/docs/engine-dev/rendering/ray-fog.md)"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "none: no named test covers the ray-fog rows yet"
 status = "unverified"
 
@@ -238,8 +238,8 @@ key = "ray_fog_sources"
 producers = ["RayFogSourceRow"]
 consumers = ["fog_component"]
 owner = "plugins/vendor/fog/component"
-disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (.agents/RAY_FOG_PLAN.md)"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (docs/public/docs/engine-dev/rendering/ray-fog.md)"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "none: no named test covers the ray-fog rows yet"
 status = "unverified"
 
@@ -248,8 +248,8 @@ key = "ray_fog_volume_sources"
 producers = ["RayFogVolumeSourceRow"]
 consumers = ["fog_component"]
 owner = "plugins/vendor/fog/component"
-disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (.agents/RAY_FOG_PLAN.md)"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (docs/public/docs/engine-dev/rendering/ray-fog.md)"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "none: no named test covers the ray-fog rows yet"
 status = "unverified"
 
@@ -258,8 +258,8 @@ key = "ray_fog_volumes"
 producers = ["RayFogVolumeComponent"]
 consumers = ["helio-pass-ray-fog"]
 owner = "plugins/vendor/fog/component"
-disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (.agents/RAY_FOG_PLAN.md)"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+disposition = "keep: a ray-fog row; producer and consumer columns are the ones the source declares (docs/public/docs/engine-dev/rendering/ray-fog.md)"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "none: no named test covers the ray-fog rows yet"
 status = "unverified"
 
@@ -270,7 +270,7 @@ world_registered = true
 own_gpu_columns = true
 owner = "fog_component::ray_fog"
 disposition = "render: the level-wide light-shaft medium. Its derived RayFogSourceRow is written on every insert, write, removal and replay; the ray-fog join places it into ray_fog_global"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
 status = "unverified"
 
@@ -281,7 +281,7 @@ world_registered = true
 own_gpu_columns = true
 owner = "fog_component::ray_fog"
 disposition = "render: a local ray-fog volume. Its derived RayFogVolumeSourceRow is written on every insert, write, removal and replay; the ray-fog join places it into ray_fog_volumes from its owner's transform"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
 status = "unverified"
 
@@ -295,7 +295,7 @@ registered = false
 writer = "its GPU registration writes RayFogSourceRow and its clear zeroes it; the authored type uploads nothing itself (the scan attributes ray_fog_global to it by the standalone host's row of the same name)"
 owner = "fog_component::ray_fog"
 disposition = "keep: manual GPU mirror and clear registrations dispatch to RayFogSourceRow, which owns the GPU columns"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
 status = "unverified"
 
@@ -309,7 +309,7 @@ registered = true
 writer = "RayFogComponent's GPU registration, on every insert, write, removal and replay"
 owner = "fog_component::ray_fog"
 disposition = "keep: the ray-fog join's input (ray_fog_sources)"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
 status = "unverified"
 
@@ -323,7 +323,7 @@ registered = false
 writer = "its GPU registration writes RayFogVolumeSourceRow and its clear zeroes it; the authored type uploads nothing itself (the scan attributes ray_fog_volumes to it by the standalone host's row of the same name)"
 owner = "fog_component::ray_fog"
 disposition = "keep: manual GPU mirror and clear registrations dispatch to RayFogVolumeSourceRow, which owns the GPU columns"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
 status = "unverified"
 
@@ -337,7 +337,7 @@ registered = true
 writer = "RayFogVolumeComponent's GPU registration, on every insert, write, removal and replay"
 owner = "fog_component::ray_fog"
 disposition = "keep: the ray-fog join's input (ray_fog_volume_sources)"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
 status = "unverified"
 
@@ -347,7 +347,7 @@ producers = []
 consumers = ["helio-pass-ray-fog"]
 owner = "fog ray feature (RAY_FOG_WIND_ROWS)"
 disposition = "keep: the wind the ray-fog medium drifts in"
-target_contract = ".agents/RAY_FOG_PLAN.md"
+target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "none: no named test covers this row yet"
 status = "unverified"
 

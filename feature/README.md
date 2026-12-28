@@ -172,7 +172,7 @@ tile (texels) as solved, where the march reads the maps.
 With ray queries, ray fog tests the acceleration structure, which holds no stored
 foliage. `ray_fog.sun_maps` (off by default) also compares lit sun samples against
 the sun's shadow maps, which do. It builds the shadow atlas; see
-`.agents/RAY_FOG_PLAN.md` in Pulsar-Native for the cost and what it misses.
+`docs/public/docs/engine-dev/rendering/ray-fog.md` in Pulsar-Native for the cost and what it misses.
 
 ## Ray fog: volumes, presets and limits
 
