@@ -25,8 +25,11 @@ drawn, its settings and its editor UI. The engine and Helio do not know it by na
 
 - **Media that are simulated** (`helio_fog_api::LiveMedium`): a plugin puts what its smoke is at points half a metre
   apart, in blocks, on an object of the scene. `fog_component::live` gives that object a local fog volume and
-  `feature/src/grids.rs` keeps the blocks on the GPU, sending those that changed. From there it is a local volume like
-  any other: the froxels light it, it shadows itself and the air behind it, and ray traced effects meet it. A flame is
+  `feature/src/grids.rs` keeps the blocks on the GPU, sending those that changed. The froxels light it, it shadows
+  itself and the air behind it, and ray traced effects meet it, as any local volume. It is drawn apart from the fog
+  (`feature/src/march.rs`): a step of 14 cm or more along each pixel's ray, at half the picture's size, as a layer of
+  the frame's media, because a froxel is metres deep and would blur it. A block may also say how it moves and how
+  torn it is (`MediumBlock::flow`): wisps finer than its points then go with it, and take nothing from it. A flame is
   a medium that gives light; it lights the picture through the fog and not the surfaces around it. At most 128 cubes
   and 1,024 blocks at a time; past them the Problems panel says so. Used by `pulsar.fluids`.
 - **Ray fog** (`feature/ray`): selected ray fog volumes are outlined in the viewport

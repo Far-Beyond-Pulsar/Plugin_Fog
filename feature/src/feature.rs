@@ -1,6 +1,7 @@
 //! Fog as a feature: the volumetric medium, at the frame's media slot. It is
 //! published as the frame's integrated medium (`helio_frame_api::media`),
-//! which the frame's media composite puts over the scene colour.
+//! which the frame's media composite puts over the scene colour. The media given
+//! at points ([`crate::LIVE_MEDIA`]) are a layer of their own.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::rays::stream::RegisterRayTracer;
@@ -10,6 +11,8 @@ use crate::{FogSettings, VolumetricFogPass, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
 
 /// The scene buffers its medium comes from.
 const ROWS: &[&str] = &[GLOBAL_FOG_MEDIA.name(), LOCAL_FOG_MEDIA.name()];
+/// The one that places the media given at points.
+const LIVE_ROWS: &[&str] = &[LOCAL_FOG_MEDIA.name()];
 
 /// Volumetric fog ([`crate`]).
 pub struct FogFeature;
@@ -62,7 +65,13 @@ impl Feature for FogFeature {
                     }
                     build.graph.add_pass(Box::new(pass));
                     media::join_soft(build.env, ROWS);
-                    Ok(())
+                    media::join_layer(
+                        build.env,
+                        media::LayerRows {
+                            rows: LIVE_ROWS,
+                            in_scene_colour: false,
+                        },
+                    )
                 },
             )
             .with_ports::<crate::FogPorts>()

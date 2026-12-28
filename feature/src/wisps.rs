@@ -1,5 +1,5 @@
 //! What is finer in a medium given at points than its points
-//! (`medium_wisps`, `volumetric_fog.wgsl`): a pattern of [`PERIOD`] metres that
+//! (`medium_wisps`, `live_march.wgsl`): a pattern of [`PERIOD`] metres that
 //! goes on into itself on every side, the same in every level. It is made once,
 //! as a job, when there is first a medium with wisps ([`make`]).
 //!
@@ -11,7 +11,7 @@ use std::sync::{Once, OnceLock};
 use glam::Vec3;
 use helio_fog_api::{LiveMedium, MediumPoint};
 
-/// Metres after which it begins anew (`WISP_PERIOD`, volumetric_fog.wgsl).
+/// Metres after which it begins anew (`WISP_PERIOD`, live_march.wgsl).
 const PERIOD: f32 = 6.4;
 /// Points that far (`WISP_POINTS`).
 const SIDE: usize = 64;
@@ -43,7 +43,11 @@ pub(crate) struct Wisps {
 
 impl Wisps {
     /// Its texture, the first time it is asked for after it is made.
-    pub fn ready(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<wgpu::TextureView> {
+    pub fn ready(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<wgpu::TextureView> {
         if self.is_sent {
             return None;
         }
@@ -89,7 +93,12 @@ impl Wisps {
 /// long a block is. A place in the pattern is the same some whole periods on:
 /// the numbers stay small.
 pub(crate) fn place(medium: &LiveMedium) -> [f32; 4] {
-    let length = medium.edges.iter().map(|edge| Vec3::from(*edge).length()).sum::<f32>() / 3.0;
+    let length = medium
+        .edges
+        .iter()
+        .map(|edge| Vec3::from(*edge).length())
+        .sum::<f32>()
+        / 3.0;
     let [x, y, z] = medium
         .offset
         .map(|blocks| (blocks as f32 * length).rem_euclid(PERIOD) / length);
@@ -109,7 +118,11 @@ fn pattern() -> Vec<Wisp> {
     let count = wisps.len() as f32;
     for part in 0..4 {
         let mean = wisps.iter().map(|wisp| wisp[part]).sum::<f32>() / count;
-        let square = wisps.iter().map(|wisp| (wisp[part] - mean).powi(2)).sum::<f32>() / count;
+        let square = wisps
+            .iter()
+            .map(|wisp| (wisp[part] - mean).powi(2))
+            .sum::<f32>()
+            / count;
         for wisp in &mut wisps {
             wisp[part] = (wisp[part] - mean) / square.sqrt();
         }
@@ -185,7 +198,8 @@ fn levels_of(pattern: Vec<Wisp>) -> Vec<Vec<MediumPoint>> {
         }
         let half = side / 2;
         let mean = |index: usize| {
-            let [x, y, z] = [index % half, index / half % half, index / half / half].map(|along| 2 * along);
+            let [x, y, z] =
+                [index % half, index / half % half, index / half / half].map(|along| 2 * along);
             let mut sum = [0.0; 4];
             for corner in 0..8 {
                 let at = [x + (corner & 1), y + (corner >> 1 & 1), z + (corner >> 2)];
@@ -218,14 +232,27 @@ mod tests {
         for step in [1, SIDE, SIDE * SIDE] {
             let mut jumps = [0.0f32; SIDE];
             for index in 0..pattern.len() {
-                jumps[index / step % SIDE] += (pattern[beside(index, step)][3] - pattern[index][3]).abs();
+                jumps[index / step % SIDE] +=
+                    (pattern[beside(index, step)][3] - pattern[index][3]).abs();
             }
             let within = jumps[..SIDE - 1].iter().copied().fold(0.0, f32::max);
             assert!(jumps[SIDE - 1] <= within, "a jump at the edge: {jumps:?}");
         }
         let levels = levels_of(pattern);
         assert_eq!(levels.len(), 7);
-        for level in &levels {
+        let shader = include_str!("../shaders/live_march.wgsl");
+        let (_, squares) = shader.split_once("= array<f32, 7>(").expect("the squares");
+        let squares: Vec<f32> = squares[..squares.find(')').expect("their end")]
+            .split(", ")
+            .map(|square| square.parse().expect("a number"))
+            .collect();
+        for (index, level) in levels.iter().enumerate() {
+            let much = level.iter().map(|wisp| (1.0 + wisp.0[3].to_f32()).powi(2));
+            let square = much.sum::<f32>() / level.len() as f32;
+            assert!(
+                (square - squares[index]).abs() < 0.01,
+                "level {index}: {square}"
+            );
             for part in 0..4 {
                 let sum: f32 = level.iter().map(|wisp| wisp.0[part].to_f32()).sum();
                 assert!((sum / level.len() as f32).abs() < 1.0e-3);
@@ -246,7 +273,10 @@ mod tests {
         };
         let (first, next) = (cube([-8, 0, 1_000_000]), cube([0, 0, 1_000_000]));
         let apart = (next[0] - first[0] - 8.0) * 8.0 / PERIOD;
-        assert!((apart - apart.round()).abs() < 1.0e-4, "{first:?}, {next:?}");
+        assert!(
+            (apart - apart.round()).abs() < 1.0e-4,
+            "{first:?}, {next:?}"
+        );
         assert!(next[..3].iter().all(|at| (0.0..=PERIOD / 8.0).contains(at)));
     }
 }

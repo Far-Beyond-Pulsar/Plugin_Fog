@@ -144,14 +144,6 @@ impl NoGrids {
         ]
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
     }
-    /// What only a froxel's own medium reads.
-    fn wisps(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
-        [
-            (33, wgpu::BindingResource::TextureView(&self.points)),
-            (34, wgpu::BindingResource::Sampler(&self.sampler)),
-        ]
-        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
-    }
 }
 fn floats(bytes: &[u8]) -> Vec<f32> {
     bytemuck::cast_slice(bytes).to_vec()
@@ -535,7 +527,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
                 (15, &l.buffer),
                 (20, &output),
             ],
-            &[&no_grids.entries()[..], &no_grids.wisps()].concat(),
+            &no_grids.entries(),
         );
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&fog, 0, None);
@@ -1505,25 +1497,28 @@ fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
             ..Default::default()
         },
     );
-    render_volume(poses, jitter, row, None, None)
+    render_volume(poses, jitter, &[row], Vec::new(), None)
 }
 
-/// `apart`: seconds from each frame to the next, and each is drawn without what
-/// was before it.
+/// The columns of the frame's medium, or, of a medium given at points (`live`),
+/// 32 by 32 pixels of its layer. `apart`: seconds from each frame to the next,
+/// and each is drawn without what was before it.
 fn render_volume(
     poses: &[glam::Vec3],
     jitter: bool,
-    row: helio_pass_volumetric_fog::LocalFogVolumeRow,
-    live: Option<PlacedMedium>,
+    rows: &[helio_pass_volumetric_fog::LocalFogVolumeRow],
+    live: Vec<PlacedMedium>,
     apart: Option<f32>,
 ) -> Vec<f32> {
-    let live = live.map(|placed| Arc::new(vec![placed]));
+    let live = (!live.is_empty()).then(|| Arc::new(live));
     let (device, queue) = gpu();
     let mut scene = scene(device.clone(), queue.clone());
     let (mut world, mirror) = world(&scene);
-    let entity = world.spawn();
     let settings = world.spawn();
-    world.insert(entity, LocalFogVolumeComponent::from(row));
+    for row in rows {
+        let entity = world.spawn();
+        world.insert(entity, LocalFogVolumeComponent::from(*row));
+    }
     world.insert(
         settings,
         VolumetricFogSettingsComponent {
@@ -1538,7 +1533,23 @@ fn render_volume(
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(
-            r#"
+            if live.is_some() {
+                r#"
+@group(0) @binding(0) var layer: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>, 1024>;
+@compute @workgroup_size(1) fn main() {
+    let size = textureDimensions(layer);
+    for (var i = 0u; i < 1024u; i++) {
+        // The first are where the four columns are.
+        var uv = vec2<f32>(vec2<u32>(i % 32u, i / 32u)) / 32.0;
+        if i < 4u { uv = (vec2<f32>(24.0, 13.5) * vec2<f32>(vec2<u32>(i + 1u, i + 2u)) + 0.5) / vec2<f32>(192.0, 108.0); }
+        let seen = textureLoad(layer, vec2<u32>(uv * vec2<f32>(size)), 0);
+        result[i] = vec4<f32>(seen.rgb, 1.0 - seen.a);
+    }
+}
+"#
+            } else {
+                r#"
 @group(0) @binding(0) var fog: texture_3d<f32>;
 @group(0) @binding(1) var<storage, read_write> result: array<vec4<f32>, 1024>;
 @compute @workgroup_size(1) fn main() {
@@ -1551,6 +1562,7 @@ fn render_volume(
     }
 }
 "#
+            }
             .into(),
         ),
     });
@@ -1572,35 +1584,43 @@ fn render_volume(
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
-    graph.add_pass(Box::new(ReadFog::new(
-        pipeline(&device, &shader, "main"),
-        output.clone(),
-    )));
-    graph.lock(1280, 720);
+    let read_fog = ReadFog::new(pipeline(&device, &shader, "main"), output.clone());
+    graph.add_pass(Box::new(match live {
+        Some(_) => read_fog.layer(),
+        None => read_fog,
+    }));
+    graph.lock(1278, 720);
     graph.set_delta_time(apart.unwrap_or(0.0));
-    let target = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: 1280,
-            height: 720,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    let target = target.create_view(&Default::default());
+    let target = |format| {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 1278,
+                height: 720,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        texture.create_view(&Default::default())
+    };
+    // Nothing stands behind the medium: a new texture's depth is the farthest.
+    let (target, depth) = (
+        target(wgpu::TextureFormat::Rgba16Float),
+        target(wgpu::TextureFormat::Depth32Float),
+    );
     let base_proj = helio_core::depth::perspective(1.0, 16.0 / 9.0, 0.1);
     let jitter_of = |frame: usize| -> [f32; 2] {
         if !jitter {
             return [0.0; 2];
         }
         let j = helio_core::temporal::r1_r2_jitter(frame as u64);
-        [j[0] * 2.0 / 1280.0, j[1] * 2.0 / 720.0]
+        [j[0] * 2.0 / 1278.0, j[1] * 2.0 / 720.0]
     };
     let jittered = |frame: usize| {
         let j = jitter_of(frame);
@@ -1651,7 +1671,7 @@ fn render_volume(
             scene.projection.set_payloads(payloads);
         }
         scene.frame += 1;
-        graph.execute(&mut scene, &target, &target).unwrap();
+        graph.execute(&mut scene, &target, &depth).unwrap();
         columns = floats(&read(&device, &queue, &output));
     }
     columns
@@ -1684,7 +1704,7 @@ fn smoke_given_at_points_looks_like_a_box_of_it() {
     };
     let poses = [glam::Vec3::ZERO; 8];
     let boxed = LocalFogVolumeRow::new([-9., -9., -33.], [9., 9., -6.], medium(0.15, 0.6, glow));
-    let boxed = render_volume(&poses, false, boxed, None, None);
+    let boxed = render_volume(&poses, false, &[boxed], Vec::new(), None);
     let blocks =
         [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[x, y]| even_block([x, y, 0], 0.09, 0.15, glow));
     let placed = PlacedMedium {
@@ -1701,31 +1721,22 @@ fn smoke_given_at_points_looks_like_a_box_of_it() {
     let mut row =
         LocalFogVolumeRow::new([-9., -9., -60.], [9., 9., -6.], medium(1.0, 1.0, [0.0; 3]));
     row.grid = 7;
-    let given = render_volume(&poses, false, row, Some(placed), None);
-    let worst = given
-        .iter()
-        .zip(&boxed)
-        .map(|(given, boxed)| (given - boxed).abs())
-        .fold(0.0, f32::max);
-    // Blue is the lamp's light alone, red has the glow too.
-    let most = |colour| {
-        boxed
-            .iter()
-            .skip(colour)
-            .step_by(4)
-            .copied()
-            .fold(0.0, f32::max)
-    };
-    let (most, lit) = (most(0), most(2));
-    let through = (0..4)
-        .map(|c| boxed[(c * 256 + 127) * 4 + 3])
-        .fold(1.0, f32::min);
-    eprintln!("worst difference {worst} of {most} ({lit} lit), {through} gets through");
-    assert!(
-        lit > 0.01 && most > 1.1 * lit && through < 0.5,
-        "the smoke is seen"
-    );
-    assert!(worst < 0.004 * most.max(0.25), "{worst}");
+    let given = render_volume(&poses, false, &[row], vec![placed], None);
+    // The columns' last slices, and the pixels they are at.
+    let column = |c: usize| &boxed[(c * 256 + 127) * 4..][..4];
+    let pixel = |c: usize| &given[c * 4..][..4];
+    let (mut worst, mut most, mut lit) = (0.0f32, 0.0f32, 0.0f32);
+    for c in 0..4 {
+        eprintln!("a box {:?}, at points {:?}", column(c), pixel(c));
+        for (given, boxed) in pixel(c).iter().zip(column(c)) {
+            worst = worst.max((given - boxed).abs() / boxed.max(0.05));
+        }
+        // Blue is the lamp's light alone, red has the glow too.
+        (most, lit) = (most.max(column(c)[0]), lit.max(column(c)[2]));
+        assert!(column(c)[3] < 0.5, "the smoke is seen");
+    }
+    assert!(lit > 0.01 && most > 1.1 * lit, "the smoke is seen");
+    assert!(worst < 0.05, "{worst}");
 }
 
 /// A camera dollying through fog must converge to what a static camera at the
@@ -1977,41 +1988,48 @@ fn fog_under_an_even_light_looks_like_that_light() {
 fn wisps_tear_smoke_apart_and_leave_as_much_of_it() {
     use helio_pass_volumetric_fog::{GlobalFogRow, LocalFogVolumeRow};
     helio_pass_volumetric_fog::wisps::make();
-    let smoke = |frames: usize, speed: f32, torn: f32| {
-        let blocks = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[x, y]| {
+    // `cubes`: where each begins, how many blocks from the middle, and the
+    // first of its blocks across that there is and how many there are.
+    let smoke_in = |cubes: &[(i32, u32, u32)], frames: usize, speed: f32, torn: f32| {
+        let block = |at: [u32; 3]| {
             let flow = MediumPoint::new([0.0, speed, 0.0], torn);
             MediumBlock {
                 flow: Some(vec![flow; MediumBlock::POINTS].into()),
-                ..even_block([x, y, 1], 0.09, 0.15, [0.0; 3])
+                ..even_block(at, 0.09, 0.15, [0.0; 3])
             }
-        });
-        let placed = PlacedMedium {
-            grid: 1,
-            position: glam::DVec3::new(0., 0., -16.),
-            rotation: glam::DQuat::IDENTITY,
-            medium: LiveMedium {
-                edges: [[8., 0., 0.], [0., 8., 0.], [0., 0., 8.]],
-                side: 2,
-                offset: [3, 0, -1],
-                blocks: blocks.into(),
-            },
         };
         let medium = GlobalFogRow {
             extinction: 1.0,
             albedo: [1.0; 3],
             ..Default::default()
         };
-        let mut row = LocalFogVolumeRow::new([-8., -8., -24.], [8., 8., -8.], medium);
-        row.grid = 1;
+        let (mut rows, mut live) = (Vec::new(), Vec::new());
+        for &(begins, first, count) in cubes {
+            let left = 8.0 * begins as f32;
+            let mut row = LocalFogVolumeRow::new([left, -8., -24.], [left + 16., 8., -8.], medium);
+            row.grid = live.len() as u32 + 1;
+            let blocks = (first..first + count).flat_map(|x| [block([x, 0, 1]), block([x, 1, 1])]);
+            live.push(PlacedMedium {
+                grid: row.grid,
+                position: glam::DVec3::new(f64::from(left) + 8., 0., -16.),
+                rotation: glam::DQuat::IDENTITY,
+                medium: LiveMedium {
+                    edges: [[8., 0., 0.], [0., 8., 0.], [0., 0., 8.]],
+                    side: 2,
+                    offset: [4 + begins, 0, -1],
+                    blocks: blocks.collect(),
+                },
+            });
+            rows.push(row);
+        }
         let poses = vec![glam::Vec3::ZERO; frames];
-        render_volume(&poses, false, row, Some(placed), Some(0.4))
+        render_volume(&poses, false, &rows, live, Some(0.4))
     };
-    // What each froxel stops, along the four columns.
-    let depths = |fog: &[f32]| -> Vec<f32> {
-        let through = |c: usize, z: usize| -fog[(c * 256 + z) * 4 + 3].max(1.0e-6).ln();
-        (0..4)
-            .flat_map(|c| (1..128).map(move |z| through(c, z) - through(c, z - 1)))
-            .collect()
+    let smoke = |frames, speed, torn| smoke_in(&[(-1, 0, 2)], frames, speed, torn);
+    // What each pixel's ray meets of it.
+    let depths = |seen: &[f32]| -> Vec<f32> {
+        let through = seen.iter().skip(3).step_by(4);
+        through.map(|through| -through.max(1.0e-6).ln()).collect()
     };
     let apart = |a: &[f32], b: &[f32]| -> f32 {
         let off: f32 = a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum();
@@ -2021,6 +2039,7 @@ fn wisps_tear_smoke_apart_and_leave_as_much_of_it() {
     let still = depths(&smoke(3, 0.0, 1.0));
     let later = depths(&smoke(4, 0.0, 1.0));
     let moved = depths(&smoke(3, 2.0, 1.0));
+    let apart_in_two = depths(&smoke_in(&[(-2, 1, 1), (0, 0, 1)], 3, 0.0, 1.0));
     let all = |depths: &[f32]| depths.iter().sum::<f32>();
     eprintln!(
         "even {}, torn {}, moved {}; torn {} off even, {} off later, moved {}",
@@ -2034,7 +2053,16 @@ fn wisps_tear_smoke_apart_and_leave_as_much_of_it() {
     assert!(apart(&still, &even) > 0.15, "the wisps are seen");
     // Four lines of 8 m meet some forty wisps, each as much more or less as
     // there is of it.
-    assert!((all(&still) / all(&even) - 1.0).abs() < 0.35, "as much smoke");
+    assert!(
+        (all(&still) / all(&even) - 1.0).abs() < 0.35,
+        "as much smoke"
+    );
     assert!(apart(&later, &still) < 0.01, "still smoke stays as it is");
     assert!(apart(&moved, &still) > 0.1, "moving smoke takes them along");
+    let seam = still
+        .iter()
+        .zip(&apart_in_two)
+        .map(|(one, two)| (one - two).abs());
+    let seam = seam.fold(0.0, f32::max);
+    assert!(seam < 0.01, "two cubes show where they meet: {seam}");
 }

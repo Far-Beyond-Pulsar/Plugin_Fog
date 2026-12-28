@@ -192,10 +192,14 @@ fn grid_tiles(grid: u32, at: vec3<f32>) -> vec3<u32> {
     return textureLoad(medium_tiles, vec3<u32>(at) + vec3<u32>(0u, 0u, GRID_SIDE * grid), 0).xyz;
 }
 
-fn tile_at(tile: u32, at: vec3<f32>) -> vec4<f32> {
+fn tile_at(tile: u32, at: vec3<f32>) -> vec4<f32> { return tile_within(tile, fract(at)); }
+
+// A block's points at a place in it, 0 to 1: a point past its sides there is
+// its border.
+fn tile_within(tile: u32, within: vec3<f32>) -> vec4<f32> {
     if tile == NO_TILE { return vec4<f32>(0.0); }
     let corner = vec3<u32>(tile % TILES_ACROSS, tile / TILES_ACROSS % TILES_ACROSS, tile / (TILES_ACROSS * TILES_ACROSS));
-    let point = vec3<f32>(corner) * TILE_POINTS + 1.0 + fract(at) * BLOCK_POINTS;
+    let point = vec3<f32>(corner) * TILE_POINTS + clamp(1.0 + within * BLOCK_POINTS, vec3<f32>(0.5), vec3<f32>(TILE_POINTS - 0.5));
     return textureSampleLevel(medium_points, linear_samp, point / vec3<f32>(textureDimensions(medium_points)), 0.0);
 }
 

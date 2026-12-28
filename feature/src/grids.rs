@@ -58,7 +58,7 @@ struct GpuGrid {
 }
 
 /// What the shaders bind (`medium_grids`, `medium_tiles`, `medium_points`,
-/// and the froxels `medium_wisps`).
+/// and the march `medium_wisps`).
 #[derive(Clone, PartialEq)]
 pub(crate) struct GridViews {
     pub grids: wgpu::Buffer,
@@ -268,7 +268,13 @@ impl State {
             return;
         }
         self.make_room(device, &media);
-        if media.iter().any(|placed| placed.medium.blocks.iter().any(|block| block.flow.is_some())) {
+        if media.iter().any(|placed| {
+            placed
+                .medium
+                .blocks
+                .iter()
+                .any(|block| block.flow.is_some())
+        }) {
             if let Some(view) = self.wisps.ready(device, queue) {
                 self.views.wisps = view;
             }
@@ -345,10 +351,11 @@ fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, at: [u32; 3], size: [u32;
 }
 
 fn slices_of(medium: &LiveMedium) -> impl Iterator<Item = &Arc<[MediumPoint]>> {
-    medium
-        .blocks
-        .iter()
-        .flat_map(|block| std::iter::once(&block.points).chain(&block.glow).chain(&block.flow))
+    medium.blocks.iter().flat_map(|block| {
+        std::iter::once(&block.points)
+            .chain(&block.glow)
+            .chain(&block.flow)
+    })
 }
 
 fn key(points: &Arc<[MediumPoint]>) -> usize {

@@ -1,20 +1,23 @@
 //! A consumer of the frame's medium (`media::GRID`): runs a test's shader over
 //! the grid (binding 0) into its buffer (binding 1). A frame without a medium
-//! clears the buffer, which therefore needs `COPY_DST`.
+//! clears the buffer, which therefore needs `COPY_DST`. With
+//! [`ReadFog::layer`] it is the media's layer (`media::LAYER`) instead.
 
-use helio_core::graph::ports::{Io, Opt, PortDecl, Ports, Value};
+use helio_core::graph::ports::{Io, Opt, Port, PortDecl, Ports, Value};
 use helio_core::PortReads;
 use helio_frame_api::media;
 
 #[derive(Clone, Copy)]
 struct ReadFogPorts {
     grid: Opt<Value<media::MediaGrid>>,
+    layers: Port<Value<media::MediaLayer>>,
 }
 
 impl Ports for ReadFogPorts {
     fn declare(io: &mut Io) -> Self {
         Self {
             grid: io.maybe("media_grid", media::GRID),
+            layers: io.list("layers", media::LAYER),
         }
     }
 }
@@ -24,9 +27,16 @@ pub struct ReadFog {
     io: ReadFogPorts,
     pipeline: wgpu::ComputePipeline,
     output: wgpu::Buffer,
+    layer: bool,
 }
 
 impl ReadFog {
+    #[allow(dead_code)] // Not every test that includes this file draws one.
+    pub fn layer(mut self) -> Self {
+        self.layer = true;
+        self
+    }
+
     pub fn new(pipeline: wgpu::ComputePipeline, output: wgpu::Buffer) -> Self {
         let (decls, io) = ReadFogPorts::declared(Vec::new());
         Self {
@@ -34,6 +44,7 @@ impl ReadFog {
             io,
             pipeline,
             output,
+            layer: false,
         }
     }
 }
@@ -46,7 +57,14 @@ impl helio_core::RenderPass for ReadFog {
         &self.decls
     }
     fn execute(&mut self, ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
-        let Some(medium) = ctx.try_value(self.io.grid) else {
+        let medium = if self.layer {
+            let layer = ctx.ports.read().values(self.io.layers).next();
+            layer.map(|layer| layer.colour.clone())
+        } else {
+            ctx.try_value(self.io.grid)
+                .map(|medium| medium.grid.clone())
+        };
+        let Some(medium) = medium else {
             ctx.graphics_cmds().clear_buffer(&self.output, 0, None);
             return Ok(());
         };
@@ -56,7 +74,7 @@ impl helio_core::RenderPass for ReadFog {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&medium.grid),
+                    resource: wgpu::BindingResource::TextureView(&medium),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,

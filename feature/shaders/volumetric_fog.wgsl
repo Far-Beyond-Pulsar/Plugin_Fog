@@ -59,10 +59,6 @@
 @group(0) @binding(30) var<uniform>      medium_grids:    array<MediumGrid, MOST_GRIDS>;
 @group(0) @binding(31) var               medium_tiles:    texture_3d<u32>;
 @group(0) @binding(32) var               medium_points:   texture_3d<f32>;
-/// What is finer in them than their points (`wisps.rs`): a way to look aside in
-/// xyz, and in w how much more there is than in the mean.
-@group(0) @binding(33) var               medium_wisps:    texture_3d<f32>;
-@group(0) @binding(34) var               wisp_samp:       sampler;
 /// rgb = in-scattered radiance * density, a = extinction.
 @group(0) @binding(9) var                scatter_out:     texture_storage_3d<rgba16float, write>;
 
@@ -435,10 +431,8 @@ struct FogMedium {
     emissive: vec3<f32>,
     anisotropy: f32,
     scattering_weight: f32,
-    /// How it moves, in metres a second, as the mean of its parts by how much
-    /// there is to be seen of each.
-    drift: vec3<f32>,
-    drift_weight: f32,
+    /// Extinction-weighted share (0..1) of this sample that is animated smoke.
+    smoke: f32,
     /// The part of the scattering coefficient (albedo * extinction) the sky
     /// alone lights (`WorldMedium::sky_lit_from`).
     sky_lit: vec3<f32>,
@@ -460,88 +454,13 @@ fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) 
     let d = finite_clamp(m.extinction, 0.0, 10000.0) * profile;
     let scattering = clamp(m.albedo, vec3<f32>(0), vec3<f32>(1)) * d;
     result.extinction += d;
-    if m.mode == 2u { result.drift += smoke_velocity() * d; }
-    result.drift_weight += d;
+    if m.mode == 2u { result.smoke += d; }
     result.albedo += scattering;
     result.sky_lit += scattering * share_beyond(m.sky_lit_from);
     result.emissive += max(m.emission, vec3<f32>(0)) * profile;
     // Scattering-weighted phase, not absorption-weighted phase.
     let weight = dot(scattering, vec3<f32>(1.0 / 3.0));
     result.anisotropy += finite_clamp(m.anisotropy, -0.95, 0.95) * weight;
-    result.scattering_weight += weight;
-    return result;
-}
-
-// Metres after which the pattern of the wisps begins anew, and points of it
-// that far (`wisps.rs`).
-const WISP_PERIOD: f32 = 6.4;
-const WISP_POINTS: f32 = 64.0;
-// About how large the larger wisps are, in metres.
-const WISP_SIZE: f32 = 0.5;
-// Seconds the medium carries a pattern along.
-const WISP_TIME: f32 = 1.6;
-// Metres a wisp is off where its medium is.
-const WISP_BEND: f32 = 0.22;
-
-/// What the wisps are at a place in a grid whose medium goes `flow` metres a
-/// second along the grid's axes. Two of the same pattern go with it, each from
-/// 0.8 s behind its place to 0.8 s ahead, and one begins anew where only the
-/// other is seen (the flow maps of Vlachos, SIGGRAPH 2010). Where they went
-/// different ways their mean is flatter than either: it is made as rough again.
-/// In a medium that lies still they are one, and it does not change.
-fn wisps_at(grid: u32, at: vec3<f32>, flow: vec3<f32>) -> vec4<f32> {
-    let begins = medium_grids[grid].wisps;
-    let place = (at + begins.xyz) * begins.w;
-    let phase = fract(vec2<f32>(0.0, 0.5) + fog_globals.time / WISP_TIME);
-    let share = 1.0 - abs(2.0 * phase - 1.0);
-    let carried = (phase - 0.5) * WISP_TIME;
-    // No finer than the taps of a froxel are apart.
-    let apart = sqrt(sample_lateral * 0.5 * (sample_t1 - sample_t0));
-    let lod = log2(max(apart * WISP_POINTS / WISP_PERIOD, 1.0));
-    let one = textureSampleLevel(medium_wisps, wisp_samp, (place - flow * carried.x) / WISP_PERIOD, lod);
-    let other = textureSampleLevel(medium_wisps, wisp_samp, (place - flow * carried.y) / WISP_PERIOD, lod);
-    let ways = length(flow) * 0.5 * WISP_TIME / WISP_SIZE;
-    let alike = exp(-ways * ways);
-    let rough = sqrt(dot(share, share) + 2.0 * share.x * share.y * alike);
-    return (one * share.x + other * share.y) / rough;
-}
-
-/// The way along the axes of a grid in the frame's space. They are square to
-/// each other but near a corner of a planet's face, and nearly so there.
-fn grid_to_frame(grid: u32, way: vec3<f32>) -> vec3<f32> {
-    let rows = medium_grids[grid].rows;
-    return normalize(rows[0].xyz) * way.x + normalize(rows[1].xyz) * way.y + normalize(rows[2].xyz) * way.z;
-}
-
-/// The same for a medium given at points: its row's values scale those.
-fn add_grid_medium(accum: FogMedium, v: LocalMedium, p: vec3<f32>, shape: f32) -> FogMedium {
-    var result = accum;
-    let grid = v.grid - 1u;
-    var at = grid_place(grid, p);
-    var tiles = grid_tiles(grid, at);
-    if tiles.x == NO_TILE { return result; }
-    var much = 1.0;
-    var drift = vec3<f32>(0.0);
-    if tiles.z != NO_TILE {
-        let flow = tile_at(tiles.z, at);
-        let wisps = wisps_at(grid, at, flow.xyz) * flow.w;
-        much = max(1.0 + wisps.w, 0.0);
-        drift = grid_to_frame(grid, flow.xyz);
-        at += wisps.xyz * (WISP_BEND / medium_grids[grid].wisps.w);
-        tiles = grid_tiles(grid, at);
-    }
-    let held = tile_at(tiles.x, at) * much;
-    let glow = tile_at(tiles.y, at).rgb * (much * shape);
-    let scale = finite_clamp(v.medium.extinction, 0.0, 10000.0) * shape;
-    let scattering = clamp(v.medium.albedo, vec3<f32>(0), vec3<f32>(1)) * held.rgb * scale;
-    result.extinction += held.a * scale;
-    result.albedo += scattering;
-    result.emissive += glow;
-    let seen = held.a * scale + dot(glow, vec3<f32>(1.0 / 3.0));
-    result.drift += drift * seen;
-    result.drift_weight += seen;
-    let weight = dot(scattering, vec3<f32>(1.0 / 3.0));
-    result.anisotropy += finite_clamp(v.medium.anisotropy, -0.95, 0.95) * weight;
     result.scattering_weight += weight;
     return result;
 }
@@ -554,12 +473,12 @@ fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     }
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
-        if !local_medium_active(v) { continue; }
+        // Those given at points have their own march (live_march.wgsl).
+        if v.grid != 0u || !local_medium_active(v) { continue; }
         let shape = local_shape(p, v);
-        if v.grid == 0u { m = add_world_medium(m, v.medium, p, shape); }
-        else if shape > 0.0 { m = add_grid_medium(m, v, p, shape); }
+        m = add_world_medium(m, v.medium, p, shape);
     }
-    if m.extinction > 0.0 { m.albedo /= m.extinction; }
+    if m.extinction > 0.0 { m.albedo /= m.extinction; m.smoke = clamp(m.smoke / m.extinction, 0.0, 1.0); }
     if m.scattering_weight > 0.0 { m.anisotropy /= m.scattering_weight; }
     return m;
 }
@@ -989,7 +908,7 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
 /// Returns w < 0 to signal "no history" — a froxel that was off-screen or behind
 /// the camera last frame has nothing to blend with, and reusing a clamped edge
 /// sample there smears fog across the screen edges as the camera turns.
-fn sample_history(p: vec3<f32>) -> vec4<f32> {
+fn sample_history(grid: texture_3d<f32>, p: vec3<f32>) -> vec4<f32> {
     let prev_clip = cameras[0].prev_view_proj * vec4<f32>(p, 1.0);
     // For the engine's perspective matrix, clip.w is the positive view depth.
     if prev_clip.w <= MEDIA_NEAR { return vec4<f32>(0.0, 0.0, 0.0, -1.0); }
@@ -1007,8 +926,8 @@ fn sample_history(p: vec3<f32>) -> vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.0, -1.0);
     }
 
-    return textureSampleLevel(scatter_history, linear_samp,
-        scatter_coordinates(vec3<f32>(prev_uv, prev_slice), textureDimensions(scatter_history)), 0.0);
+    return textureSampleLevel(grid, linear_samp,
+        scatter_coordinates(vec3<f32>(prev_uv, prev_slice), textureDimensions(grid)), 0.0);
 }
 
 fn scatter_coordinates(uvw: vec3<f32>, physical: vec3<u32>) -> vec3<f32> {
@@ -1050,8 +969,7 @@ fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, rays: array<vec4<f32>, 4>, v
     var emissive = vec3<f32>(0.0);
     var phase_weight = 0.0;
     var anisotropy = 0.0;
-    var drift = vec3<f32>(0.0);
-    var drift_weight = 0.0;
+    var smoke = 0.0;
     var sky_lit = vec3<f32>(0.0);
     for (var k = 0u; k < 8u; k++) {
         let q = froxel_ray_at(quarter_rays[k & 3u], select(near_depth, far_depth, (k & 4u) != 0u));
@@ -1061,14 +979,15 @@ fn medium_averaged(gid: vec3<u32>, dims: vec3<u32>, rays: array<vec4<f32>, 4>, v
         emissive += m.emissive;
         anisotropy += m.anisotropy * m.scattering_weight;
         phase_weight += m.scattering_weight;
-        drift += m.drift;
-        drift_weight += m.drift_weight;
+        smoke += m.smoke * m.extinction;
         sky_lit += m.sky_lit;
     }
     var result: FogMedium;
     result.extinction = extinction * 0.125;
-    if extinction > 0.0 { result.albedo = scattering / extinction; }
-    if drift_weight > 0.0 { result.drift = drift / drift_weight; }
+    if extinction > 0.0 {
+        result.albedo = scattering / extinction;
+        result.smoke = clamp(smoke / extinction, 0.0, 1.0);
+    }
     result.emissive = emissive * 0.125;
     result.sky_lit = sky_lit * 0.125;
     result.scattering_weight = phase_weight * 0.125;
@@ -1105,6 +1024,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if media_list.has_medium == 0u {
         textureStore(scatter_out, coord, vec4<f32>(0.0));
+        if has_live() { textureStore(live_light_out, coord, vec4<f32>(0.0)); }
         return;
     }
 
@@ -1114,8 +1034,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     // strata), which replaces the old jitter without its noise. Far froxels
     // span metres, so a single tap would alias hard. Where a tap is a ray, a
     // froxel with history takes them in turn over the frames (below).
-    // Moving media are handled by advecting the history lookup along their way
-    // (`FogMedium::drift`), not by randomising the samples.
+    // Moving media (smoke) are handled by advecting the history lookup along
+    // the wind (see smoke_velocity), not by randomising the samples.
     let uv = (vec2<f32>(gid.xy) + 0.5) / vec2<f32>(dims.xy);
     let slice_norm = (f32(gid.z) + 0.5) / f32(dims.z);
 
@@ -1142,33 +1062,41 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     // After the segment: a medium lit by the sky from some distance reads it.
     let medium = medium_averaged(gid, dims, rays, view_depth);
     let density = medium.extinction;
+    // What is drawn on its own and only gets its light here.
+    var live: FogMedium;
+    if has_live() { live = live_in_froxel(gid, dims, rays, p); }
+    let live_scatters = live.scattering_weight > 0.0;
     // Nothing here scatters, absorbs or glows: no light to look for, and no
     // history stands without a medium (`temporal_result`).
-    if density <= 0.0 && all(medium.emissive <= vec3<f32>(0.0)) {
+    if density <= 0.0 && all(medium.emissive <= vec3<f32>(0.0)) && !live_scatters {
         textureStore(scatter_out, coord, vec4<f32>(0.0));
+        if has_live() { textureStore(live_light_out, coord, vec4<f32>(0.0)); }
         return;
     }
 
     var history = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    var live_history = vec4<f32>(0.0);
     if fog_globals.history_valid != 0u && media_list.history_compatible != 0u {
         // History stores the cell average: read it at the cell centre. Reading
         // it at this frame's jittered position resampled the history at a
         // random sub-froxel offset every frame, which blurred it and kept it
         // changing even in a static scene.
-        // What a medium is at (p, t) it was at (p - v*dt, t - dt), so reading
-        // history from there is the fog equivalent of a TSR velocity buffer:
-        // the history lines up with smoke instead of lagging behind it
-        // (ghosting) or being rejected (noise). One that lies still has no
-        // drift and reads history in place.
-        history = sample_history(p - medium.drift * fog_globals.delta_time);
+        // Smoke is the only moving medium. Its pattern at (p, t) equals the
+        // pattern at (p - v*dt, t - dt), so reading history from there is the
+        // fog equivalent of a TSR velocity buffer: the history lines up with the
+        // smoke instead of lagging behind it (ghosting) or being rejected
+        // (noise). Static media have smoke == 0 and read history in place.
+        history = sample_history(scatter_history, p - smoke_velocity() * (fog_globals.delta_time * medium.smoke));
+        // Weighed by where it was looked for; the light stays where it is.
+        if live_scatters { live_history = max(sample_history(live_light_history, p), vec4<f32>(0.0)); }
     }
     // The taps this froxel takes this frame: all without history, else as many
     // as its visibility asks for (`shaft_taps_a_frame`), in turn. Neighbours
     // start on different taps, so what remains of the turn is cell-scale and
     // `scatter_denoised` averages it.
-    if history.w >= 0.0 {
+    if (density <= 0.0 || history.w >= 0.0) && (!live_scatters || live_history.w > 0.0) {
         sample_tap_count = shaft_taps_a_frame(media_list.temporal_blend);
-        sample_was_lit = any(history.rgb > vec3<f32>(0.0));
+        sample_was_lit = any(history.rgb + live_history.rgb > vec3<f32>(0.0));
         sample_tap_first = (gid.x + 2u * gid.y + 3u * gid.z + fog_globals.frame * sample_tap_count) % SHAFT_TAPS;
     }
     // Integrate the complete medium. The full-resolution composite stops at
@@ -1180,10 +1108,15 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let scatters = medium.albedo * density;
     // Rounding leaves a trace of `scatters` where the sky lights all of it.
     let by_lights = max(scatters - sky_lit, vec3<f32>(0.0));
-    if any(by_lights > scatters * 1e-4) {
-        var radiance = vec3<f32>(0.0);
+    var radiance = vec3<f32>(0.0);
+    if live_scatters || any(by_lights > scatters * 1e-4) {
         let single = media_list.single_scattering != 0u;
-        if !single { look_around(p, medium.albedo, clamp(medium.anisotropy, -0.95, 0.95), ray_dir); }
+        // One light for all that scatters here, as their mean would.
+        let part = live.extinction / max(live.extinction + density, 1e-20);
+        let turns = live.scattering_weight / max(live.scattering_weight + medium.scattering_weight, 1e-20);
+        let albedo = mix(medium.albedo, live.albedo, part);
+        let anisotropy = mix(medium.anisotropy, live.anisotropy, turns);
+        if !single { look_around(p, albedo, clamp(anisotropy, -0.95, 0.95), ray_dir); }
         let cluster = cluster_index(gid / vec3<u32>(8, 8, 4));
         let count = clusters[cluster].count;
         let overflow = count > 64u;
@@ -1191,7 +1124,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var li = 0u; li < iterations; li++) {
             var index: u32;
             if overflow { index = light_index(li); } else { index = clusters[cluster].lights[li]; }
-            radiance += inscatter_from_light(index, p, ray_dir, medium.anisotropy);
+            radiance += inscatter_from_light(index, p, ray_dir, anisotropy);
         }
         // What arrives from all sides, whatever the phase function.
         if media_list.ambient_off == 0u {
@@ -1204,6 +1137,16 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         scattering += sky_inscatter(p, ray_dir, clamp(medium.anisotropy, -0.95, 0.95)) * sky_lit;
     }
     scattering += medium.emissive;
+    if has_live() {
+        var light = vec4<f32>(0.0);
+        if live_scatters {
+            let before = live_history.rgb / max(live_history.w, 1e-3);
+            let blend = select(media_list.temporal_blend, 1.0, live_history.w <= 0.0
+                || (all(radiance <= vec3<f32>(0.0)) && !sample_still_lit));
+            light = vec4<f32>(mix(before, radiance, blend), 1.0);
+        }
+        textureStore(live_light_out, coord, clamp(light, vec4<f32>(0), vec4<f32>(65504)));
+    }
 
     var result = vec4<f32>(scattering, density);
 

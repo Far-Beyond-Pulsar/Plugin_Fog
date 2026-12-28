@@ -9,6 +9,9 @@
 //!    world media, geometric shadows, medium transmittance and rejected history.
 //! 4. **Integrate** — one thread per (x,y) column: marches z once, producing
 //!    accumulated in-scattering + transmittance.
+//! 5. **March** — the media other plugins simulate ([`LIVE_MEDIA`]) are finer than
+//!    a froxel: the injection keeps only their light, and each pixel's ray steps
+//!    through them, half the picture's size, as a layer of the frame's media.
 //!
 //! The grid is the frame's integrated medium (`helio_frame_api::media`): the
 //! frame's media composite puts it over the scene colour at each pixel's
@@ -49,6 +52,8 @@ pub mod grids;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
 #[cfg(feature = "gpu")]
+mod march;
+#[cfg(feature = "gpu")]
 mod settings;
 #[cfg(feature = "gpu")]
 pub use settings::{FogSettings, FOG};
@@ -78,7 +83,7 @@ use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET, SKY_TABLE, SKY_TABL
 #[cfg(feature = "gpu")]
 use helio_frame_api::lighting::sun_transmittance;
 #[cfg(feature = "gpu")]
-use helio_frame_api::{air_light, media};
+use helio_frame_api::{air_light, gbuffer, media};
 
 pub mod components;
 pub use components::*;
@@ -182,7 +187,7 @@ fn shared_source() -> String {
     // (`//!use frame_air_light`) ahead of it; the prelude is the module's to
     // resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         helio_frame_api::media::SNIPPET.source,
         helio_frame_api::air_light::SNIPPET.source,
         helio_light_api::SUN_OCCLUSION_SNIPPET.source,
@@ -192,6 +197,7 @@ fn shared_source() -> String {
         helio_light_api::LIGHT_LIST_SNIPPET.source,
         include_str!("../shaders/fog_medium.wgsl"),
         include_str!("../shaders/volumetric_fog.wgsl"),
+        include_str!("../shaders/live_march.wgsl"),
     )
 }
 
@@ -298,8 +304,12 @@ pub(crate) struct FogPorts {
     /// The light the air holds; blank (nothing) without a publisher.
     air_light: Port<Texture>,
     occluders: helio_mesh_api::RayOccluderPorts,
+    /// The surfaces the media given at points end at.
+    depth: Port<Texture>,
     /// The frame's integrated medium.
     grid: Port<Value<media::MediaGrid>>,
+    /// The media given at points.
+    layer: Port<Value<media::MediaLayer>>,
 }
 
 #[cfg(feature = "gpu")]
@@ -338,7 +348,9 @@ impl Ports for FogPorts {
             sky_table: io.optional("sky_table", SKY_TABLE),
             air_light: io.optional("air_light", air_light::VOLUME),
             occluders: helio_mesh_api::RayOccluderPorts::declare(io, scene),
+            depth: io.read("depth", gbuffer::DEPTH),
             grid: io.publish("media_grid", media::GRID),
+            layer: io.entry("media_layer", media::LAYER),
         }
     }
 }
@@ -365,6 +377,8 @@ pub struct VolumetricFogPass {
     media_reach: Option<(helio_light_api::MediaReach, f32)>,
     /// The media given at points, the graph's.
     grids: grids::Grids,
+    /// Draws them.
+    march: march::LiveMarch,
     timing_query: Option<wgpu::QuerySet>,
     classify_pipeline: helio_core::shader::DeferredCompute,
     resolve_pipeline: helio_core::shader::DeferredCompute,
@@ -393,8 +407,6 @@ pub struct VolumetricFogPass {
     globals_buf: wgpu::Buffer,
     shadow_sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
-    /// Of the wisps, whose pattern begins anew at its end.
-    wisp_sampler: wgpu::Sampler,
     active_media_buf: wgpu::Buffer,
     /// The frame's fog light count, read back while the list can exceed
     /// [`FOG_MAX_FROXEL_LIGHTS`].
@@ -696,13 +708,8 @@ impl VolumetricFogPass {
                 count: None,
             },
             tex3d(32),
-            tex3d(33), // their wisps
-            wgpu::BindGroupLayoutEntry {
-                binding: 34,
-                visibility: cv,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
+            tex3d(35),     // the light at them, the previous frame's
+            storage3d(36), // and this one's
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
                 visibility: cv,
@@ -897,17 +904,6 @@ impl VolumetricFogPass {
             ..Default::default()
         });
 
-        let wisp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Volumetric Fog Wisp Sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            ..Default::default()
-        });
-
         let grid = [FROXEL_W, FROXEL_H, FROXEL_D];
         let (s0, v0) = make_grid(device, "Fog Scatter 0", grid);
         let (s1, v1) = make_grid(device, "Fog Scatter 1", grid);
@@ -979,6 +975,7 @@ impl VolumetricFogPass {
             medium_last_frame: true,
             media_reach: None,
             grids: grids::Grids::default(),
+            march: march::LiveMarch::new(device, &shader),
             timing_query: None,
             classify_pipeline,
             resolve_pipeline,
@@ -1004,7 +1001,6 @@ impl VolumetricFogPass {
             globals_buf,
             shadow_sampler,
             linear_sampler,
-            wisp_sampler,
             scatter_view: [v0, v1],
             _scatter: [s0, s1],
             integrated_view,
@@ -1096,6 +1092,9 @@ impl RenderPass for VolumetricFogPass {
                 parameters: self.fog_uniform_buf.clone(),
             },
         );
+        if let Some(layer) = self.march.layer() {
+            ports.publish(self.io.layer, layer);
+        }
     }
 
     fn chain_transparent(&self) -> bool {
@@ -1136,7 +1135,7 @@ impl RenderPass for VolumetricFogPass {
             return Ok(());
         }
         let live = ctx.try_value(self.io.live_media);
-        self.grids.prepare(
+        let any_live = self.grids.prepare(
             (ctx.device, ctx.queue),
             (ctx.frame_num, ctx.world_origin),
             live.as_deref().map_or(&[], |live| &live[..]),
@@ -1145,6 +1144,11 @@ impl RenderPass for VolumetricFogPass {
         self.time += ctx.delta_time.max(0.0);
         self.clock.set(self.time);
         let grid = froxel_dimensions(ctx.width, ctx.height, 1);
+        // The light at the media given at points is kept as the scattering is.
+        let picture = any_live.then_some((grid, [ctx.width, ctx.height]));
+        if self.march.fit(ctx.device, picture) {
+            self.inject_bg = [None, None];
+        }
         if grid != self.grid {
             self.grid = grid;
             let (s0, v0) = make_grid(ctx.device, "Fog Scatter 0", grid);
@@ -1494,12 +1498,12 @@ impl RenderPass for VolumetricFogPass {
                     resource: wgpu::BindingResource::TextureView(&grids.points),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 33,
-                    resource: wgpu::BindingResource::TextureView(&grids.wisps),
+                    binding: 35,
+                    resource: wgpu::BindingResource::TextureView(self.march.light(history_idx)),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 34,
-                    resource: wgpu::BindingResource::Sampler(&self.wisp_sampler),
+                    binding: 36,
+                    resource: wgpu::BindingResource::TextureView(self.march.light(write_idx)),
                 },
             ]);
             if self.occluders.is_some() {
@@ -1511,7 +1515,7 @@ impl RenderPass for VolumetricFogPass {
                     layout: &self.inject_bgl,
                     entries: &entries,
                 }));
-            self.inject_grids = Some(grids);
+            self.inject_grids = Some(grids.clone());
         }
 
         if self.integrate_g0_bg.is_none() {
@@ -1567,6 +1571,7 @@ impl RenderPass for VolumetricFogPass {
             return Ok(());
         };
 
+        let depth = ctx.view(self.io.depth);
         let occluders = self
             .occluders
             .as_ref()
@@ -1652,6 +1657,21 @@ impl RenderPass for VolumetricFogPass {
                 self.integrate_initialized = true;
             }
         }
+        self.march.draw(
+            ctx.device,
+            &mut cmds,
+            march::Read {
+                camera: camera_buf,
+                fog: &self.fog_uniform_buf,
+                globals: &self.globals_buf,
+                media: &self.active_media_buf,
+                local_media: &local_buf,
+                grids: &grids,
+                sampler: &self.linear_sampler,
+                depth: &depth,
+                light: write_idx,
+            },
+        );
 
         if let Some(query) = &self.timing_query {
             cmds.write_timestamp(query, 3);
