@@ -465,25 +465,6 @@ fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) 
     return result;
 }
 
-/// The same for a medium given at points: its row's values scale those.
-fn add_grid_medium(accum: FogMedium, v: LocalMedium, p: vec3<f32>, shape: f32) -> FogMedium {
-    var result = accum;
-    let grid = v.grid - 1u;
-    let at = grid_place(grid, p);
-    let tiles = grid_tiles(grid, at);
-    if tiles.x == NO_TILE { return result; }
-    let held = tile_at(tiles.x, at);
-    let scale = finite_clamp(v.medium.extinction, 0.0, 10000.0) * shape;
-    let scattering = clamp(v.medium.albedo, vec3<f32>(0), vec3<f32>(1)) * held.rgb * scale;
-    result.extinction += held.a * scale;
-    result.albedo += scattering;
-    result.emissive += tile_at(tiles.y, at).rgb * shape;
-    let weight = dot(scattering, vec3<f32>(1.0 / 3.0));
-    result.anisotropy += finite_clamp(v.medium.anisotropy, -0.95, 0.95) * weight;
-    result.scattering_weight += weight;
-    return result;
-}
-
 fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     var m: FogMedium;
     for (var i = 0u; i < global_count(); i++) {
@@ -492,10 +473,10 @@ fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     }
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
-        if !local_medium_active(v) { continue; }
+        // Those given at points have their own march (live_march.wgsl).
+        if v.grid != 0u || !local_medium_active(v) { continue; }
         let shape = local_shape(p, v);
-        if v.grid == 0u { m = add_world_medium(m, v.medium, p, shape); }
-        else if shape > 0.0 { m = add_grid_medium(m, v, p, shape); }
+        m = add_world_medium(m, v.medium, p, shape);
     }
     if m.extinction > 0.0 { m.albedo /= m.extinction; m.smoke = clamp(m.smoke / m.extinction, 0.0, 1.0); }
     if m.scattering_weight > 0.0 { m.anisotropy /= m.scattering_weight; }
@@ -927,7 +908,7 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
 /// Returns w < 0 to signal "no history" — a froxel that was off-screen or behind
 /// the camera last frame has nothing to blend with, and reusing a clamped edge
 /// sample there smears fog across the screen edges as the camera turns.
-fn sample_history(p: vec3<f32>) -> vec4<f32> {
+fn sample_history(grid: texture_3d<f32>, p: vec3<f32>) -> vec4<f32> {
     let prev_clip = cameras[0].prev_view_proj * vec4<f32>(p, 1.0);
     // For the engine's perspective matrix, clip.w is the positive view depth.
     if prev_clip.w <= MEDIA_NEAR { return vec4<f32>(0.0, 0.0, 0.0, -1.0); }
@@ -945,8 +926,8 @@ fn sample_history(p: vec3<f32>) -> vec4<f32> {
         return vec4<f32>(0.0, 0.0, 0.0, -1.0);
     }
 
-    return textureSampleLevel(scatter_history, linear_samp,
-        scatter_coordinates(vec3<f32>(prev_uv, prev_slice), textureDimensions(scatter_history)), 0.0);
+    return textureSampleLevel(grid, linear_samp,
+        scatter_coordinates(vec3<f32>(prev_uv, prev_slice), textureDimensions(grid)), 0.0);
 }
 
 fn scatter_coordinates(uvw: vec3<f32>, physical: vec3<u32>) -> vec3<f32> {
@@ -1043,6 +1024,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     if media_list.has_medium == 0u {
         textureStore(scatter_out, coord, vec4<f32>(0.0));
+        if has_live() { textureStore(live_light_out, coord, vec4<f32>(0.0)); }
         return;
     }
 
@@ -1080,14 +1062,20 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     // After the segment: a medium lit by the sky from some distance reads it.
     let medium = medium_averaged(gid, dims, rays, view_depth);
     let density = medium.extinction;
+    // What is drawn on its own and only gets its light here.
+    var live: FogMedium;
+    if has_live() { live = live_in_froxel(gid, dims, rays, p); }
+    let live_scatters = live.scattering_weight > 0.0;
     // Nothing here scatters, absorbs or glows: no light to look for, and no
     // history stands without a medium (`temporal_result`).
-    if density <= 0.0 && all(medium.emissive <= vec3<f32>(0.0)) {
+    if density <= 0.0 && all(medium.emissive <= vec3<f32>(0.0)) && !live_scatters {
         textureStore(scatter_out, coord, vec4<f32>(0.0));
+        if has_live() { textureStore(live_light_out, coord, vec4<f32>(0.0)); }
         return;
     }
 
     var history = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    var live_history = vec4<f32>(0.0);
     if fog_globals.history_valid != 0u && media_list.history_compatible != 0u {
         // History stores the cell average: read it at the cell centre. Reading
         // it at this frame's jittered position resampled the history at a
@@ -1098,15 +1086,17 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         // fog equivalent of a TSR velocity buffer: the history lines up with the
         // smoke instead of lagging behind it (ghosting) or being rejected
         // (noise). Static media have smoke == 0 and read history in place.
-        history = sample_history(p - smoke_velocity() * (fog_globals.delta_time * medium.smoke));
+        history = sample_history(scatter_history, p - smoke_velocity() * (fog_globals.delta_time * medium.smoke));
+        // Weighed by where it was looked for; the light stays where it is.
+        if live_scatters { live_history = max(sample_history(live_light_history, p), vec4<f32>(0.0)); }
     }
     // The taps this froxel takes this frame: all without history, else as many
     // as its visibility asks for (`shaft_taps_a_frame`), in turn. Neighbours
     // start on different taps, so what remains of the turn is cell-scale and
     // `scatter_denoised` averages it.
-    if history.w >= 0.0 {
+    if (density <= 0.0 || history.w >= 0.0) && (!live_scatters || live_history.w > 0.0) {
         sample_tap_count = shaft_taps_a_frame(media_list.temporal_blend);
-        sample_was_lit = any(history.rgb > vec3<f32>(0.0));
+        sample_was_lit = any(history.rgb + live_history.rgb > vec3<f32>(0.0));
         sample_tap_first = (gid.x + 2u * gid.y + 3u * gid.z + fog_globals.frame * sample_tap_count) % SHAFT_TAPS;
     }
     // Integrate the complete medium. The full-resolution composite stops at
@@ -1118,10 +1108,15 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     let scatters = medium.albedo * density;
     // Rounding leaves a trace of `scatters` where the sky lights all of it.
     let by_lights = max(scatters - sky_lit, vec3<f32>(0.0));
-    if any(by_lights > scatters * 1e-4) {
-        var radiance = vec3<f32>(0.0);
+    var radiance = vec3<f32>(0.0);
+    if live_scatters || any(by_lights > scatters * 1e-4) {
         let single = media_list.single_scattering != 0u;
-        if !single { look_around(p, medium.albedo, clamp(medium.anisotropy, -0.95, 0.95), ray_dir); }
+        // One light for all that scatters here, as their mean would.
+        let part = live.extinction / max(live.extinction + density, 1e-20);
+        let turns = live.scattering_weight / max(live.scattering_weight + medium.scattering_weight, 1e-20);
+        let albedo = mix(medium.albedo, live.albedo, part);
+        let anisotropy = mix(medium.anisotropy, live.anisotropy, turns);
+        if !single { look_around(p, albedo, clamp(anisotropy, -0.95, 0.95), ray_dir); }
         let cluster = cluster_index(gid / vec3<u32>(8, 8, 4));
         let count = clusters[cluster].count;
         let overflow = count > 64u;
@@ -1129,7 +1124,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var li = 0u; li < iterations; li++) {
             var index: u32;
             if overflow { index = light_index(li); } else { index = clusters[cluster].lights[li]; }
-            radiance += inscatter_from_light(index, p, ray_dir, medium.anisotropy);
+            radiance += inscatter_from_light(index, p, ray_dir, anisotropy);
         }
         // What arrives from all sides, whatever the phase function.
         if media_list.ambient_off == 0u {
@@ -1142,6 +1137,16 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
         scattering += sky_inscatter(p, ray_dir, clamp(medium.anisotropy, -0.95, 0.95)) * sky_lit;
     }
     scattering += medium.emissive;
+    if has_live() {
+        var light = vec4<f32>(0.0);
+        if live_scatters {
+            let before = live_history.rgb / max(live_history.w, 1e-3);
+            let blend = select(media_list.temporal_blend, 1.0, live_history.w <= 0.0
+                || (all(radiance <= vec3<f32>(0.0)) && !sample_still_lit));
+            light = vec4<f32>(mix(before, radiance, blend), 1.0);
+        }
+        textureStore(live_light_out, coord, clamp(light, vec4<f32>(0), vec4<f32>(65504)));
+    }
 
     var result = vec4<f32>(scattering, density);
 

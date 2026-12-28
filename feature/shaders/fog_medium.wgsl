@@ -155,10 +155,13 @@ fn smoke_velocity() -> vec3<f32> { return SMOKE_DRIFT / SMOKE_SCALE; }
 
 // `GpuGrid` (grids.rs): from the frame's space to blocks of the grid, and the
 // box of the blocks it has. `high.w`: the most it stops a metre anywhere.
+// `wisps`: where it begins in the pattern of its wisps, in blocks, and how many
+// metres long a block is.
 struct MediumGrid {
     rows: array<vec4<f32>, 3>,
     low: vec4<f32>,
     high: vec4<f32>,
+    wisps: vec4<f32>,
 }
 const MOST_GRIDS: u32 = 128u;
 // Blocks a side of a grid, a block's own points, those with its border, and
@@ -182,17 +185,21 @@ fn grid_way(grid: u32, dir: vec3<f32>) -> vec3<f32> {
         dot(medium_grids[grid].rows[2].xyz, dir));
 }
 
-// The tiles of the block at a place in the grid: what the medium is there, and
-// what it glows (`NO_TILE`: nothing).
-fn grid_tiles(grid: u32, at: vec3<f32>) -> vec2<u32> {
-    if any(at < vec3<f32>(0.0)) || any(at >= vec3<f32>(f32(GRID_SIDE))) { return vec2<u32>(NO_TILE); }
-    return textureLoad(medium_tiles, vec3<u32>(at) + vec3<u32>(0u, 0u, GRID_SIDE * grid), 0).xy;
+// The tiles of the block at a place in the grid: what the medium is there, what
+// it glows and how it moves (`NO_TILE`: nothing, not at all).
+fn grid_tiles(grid: u32, at: vec3<f32>) -> vec3<u32> {
+    if any(at < vec3<f32>(0.0)) || any(at >= vec3<f32>(f32(GRID_SIDE))) { return vec3<u32>(NO_TILE); }
+    return textureLoad(medium_tiles, vec3<u32>(at) + vec3<u32>(0u, 0u, GRID_SIDE * grid), 0).xyz;
 }
 
-fn tile_at(tile: u32, at: vec3<f32>) -> vec4<f32> {
+fn tile_at(tile: u32, at: vec3<f32>) -> vec4<f32> { return tile_within(tile, fract(at)); }
+
+// A block's points at a place in it, 0 to 1: a point past its sides there is
+// its border.
+fn tile_within(tile: u32, within: vec3<f32>) -> vec4<f32> {
     if tile == NO_TILE { return vec4<f32>(0.0); }
     let corner = vec3<u32>(tile % TILES_ACROSS, tile / TILES_ACROSS % TILES_ACROSS, tile / (TILES_ACROSS * TILES_ACROSS));
-    let point = vec3<f32>(corner) * TILE_POINTS + 1.0 + fract(at) * BLOCK_POINTS;
+    let point = vec3<f32>(corner) * TILE_POINTS + clamp(1.0 + within * BLOCK_POINTS, vec3<f32>(0.5), vec3<f32>(TILE_POINTS - 0.5));
     return textureSampleLevel(medium_points, linear_samp, point / vec3<f32>(textureDimensions(medium_points)), 0.0);
 }
 

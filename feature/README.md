@@ -38,10 +38,28 @@ hands the pass each grid's blocks and where it is (`src/grids.rs`), the row's
 box bounds it, and the row's extinction and albedo scale what the points say.
 Blocks are 18³ tiles of one `Rgba16Float` texture, which grows to 1,024 tiles
 (48 MB), found through a table of 8³ tiles a grid. A block is sent again only
-when its points are another slice. The froxels, the light's way to them and the
+when its points are another slice. The light's way through the media and the
 rays all read a medium through `shaders/fog_medium.wgsl` (`local_density`), so a
 grid of even points looks as a box of that density does
 (`smoke_given_at_points_looks_like_a_box_of_it`).
+
+A froxel is metres deep a few metres away and would blur such a medium, so it is
+not in the grid: `cs_inject` writes only the light at it (`live_light_out`, two
+more grids of the froxels' size, 42 MB at 16:9, while there is one), and
+`cs_march` (`shaders/live_march.wgsl`, `src/march.rs`) steps through it along the
+ray of every second pixel each way, up to the scene's depth. That picture is a
+layer of the frame's media (`media::LAYER`), so the media composite orders it
+with the fog, the clouds and the others and scales it up by depth. Steps are 14 cm
+near the eye and longer far away, always at the same places: nothing is noisy and
+nothing is blended over frames. Tiles of 8 by 8 pixels first find the media their
+rays can meet, and a step over an empty block goes to its end.
+
+`MediumBlock::flow` makes it finer than its points: a pattern of wisps
+(`src/wisps.rs`, 64³ points for 6.4 m, made once as a job) that goes with the
+medium, bends where the points are looked up by up to about 0.25 m and makes
+more of it here and less there. Its mean is nothing at every level of detail, so
+there is as much of the medium as whoever simulates it says. A flame is as
+bright, but the square of it, which draws its tongues.
 
 Build a local AABB with `LocalFogVolumeRow::new(min, max, medium)` and
 adjust `edge_fade` in metres. `set_medium` and `medium()` pack/unpack the medium;

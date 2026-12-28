@@ -19,6 +19,7 @@ gpu = [
     "dep:helio-frame-api",
     "dep:helio-feature-api",
     "dep:helio-settings",
+    "dep:helio-tasks",
     "dep:pulsar_reflection",
     "dep:helio-core",
     "dep:wgpu",
@@ -43,6 +44,8 @@ helio-scene-join = { workspace = true, optional = true }
 helio-frame-api = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-settings = { workspace = true, optional = true }
+# The wisps are made as a job.
+helio-tasks = { workspace = true, optional = true }
 pulsar_reflection = { workspace = true, optional = true }
 helio-core = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
