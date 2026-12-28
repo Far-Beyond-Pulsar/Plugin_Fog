@@ -33,6 +33,16 @@ takes both lights by its share. It is the open sky, not darkened by what stands
 round the froxel nor by the medium. Without an atmosphere it does nothing, and
 local volumes keep their lights at any distance.
 
+A local medium with a `grid` (1 to 128) is given at points instead: `LIVE_MEDIA`
+hands the pass each grid's blocks and where it is (`src/grids.rs`), the row's
+box bounds it, and the row's extinction and albedo scale what the points say.
+Blocks are 18³ tiles of one `Rgba16Float` texture, which grows to 1,024 tiles
+(48 MB), found through a table of 8³ tiles a grid. A block is sent again only
+when its points are another slice. The froxels, the light's way to them and the
+rays all read a medium through `shaders/fog_medium.wgsl` (`local_density`), so a
+grid of even points looks as a box of that density does
+(`smoke_given_at_points_looks_like_a_box_of_it`).
+
 Build a local AABB with `LocalFogVolumeRow::new(min, max, medium)` and
 adjust `edge_fade` in metres. `set_medium` and `medium()` pack/unpack the medium;
 the underlying array is opaque bytes, not authorable numeric floats. New world

@@ -46,6 +46,8 @@ pulsar_world_registry = { workspace = true }
 ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
+helio-fog-api = { workspace = true }
+pulsar_scene_model = { workspace = true }
 # The plugin's integration tests (`tests/`): the plugin as a game links it.
 pollster = "=0.4.0"
 glam = { workspace = true }

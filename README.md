@@ -16,12 +16,19 @@ drawn, its settings and its editor UI. The engine and Helio do not know it by na
 | Crate | Path | What |
 |---|---|---|
 | `fog_plugin` | `./` (`src/`) | The plugin's root crate: the one place it registers everything it contributes (`src/runtime.rs`; `src/editor.rs` with the `editor` feature). Its integration tests are in `tests/`. |
+| `helio-fog-api` | `api/` | The contract for whoever simulates smoke or steam: `LiveMedium`, a medium given at points |
 | `fog_component` | `component/` | The global fog and local fog volume components, their rows, their row join and the plugin's Helio feature set (volumetric fog, ray fog) |
 | `fog_editor` | `editor/` | The editor crate: the environment mixer's global fog and local fog volume entries |
 | `fog-examples` | `examples/` | The fog plugin's standalone hosts on Helio: the volumetric fog demo |
 | `helio-pass-volumetric-fog` | `feature/` | Volumetric fog integration; Helio's media composite puts it over the scene. How it works: `feature/README.md` |
 | `helio-pass-ray-fog` | `feature/ray/` | Ray fog: sun shafts, spot light cones and local volumes, marched through the light |
 
+- **Media that are simulated** (`helio_fog_api::LiveMedium`): a plugin puts what its smoke is at points half a metre
+  apart, in blocks, on an object of the scene. `fog_component::live` gives that object a local fog volume and
+  `feature/src/grids.rs` keeps the blocks on the GPU, sending those that changed. From there it is a local volume like
+  any other: the froxels light it, it shadows itself and the air behind it, and ray traced effects meet it. A flame is
+  a medium that gives light; it lights the picture through the fog and not the surfaces around it. At most 128 cubes
+  and 1,024 blocks at a time; past them the Problems panel says so. Used by `pulsar.fluids`.
 - **Ray fog** (`feature/ray`): selected ray fog volumes are outlined in the viewport
   (`fog.ray_volume_guides`). Where a graph publishes a coarse sun map (`impostors.fog_shadows`, off by default), the
   march that reads the shadow maps is also shadowed by the traced distant trees; the ray-query march is unchanged.

@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use helio_core::gpu_cache::GpuCache;
-use helio_core::graph::ports::{Buffer, Io, Port, PortDecl};
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Value};
 use helio_core::shader::DeferredCompute;
 use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult};
 use helio_frame_api::rays::stream::{self, RayClass, Stream, StreamPorts, Tracer, TracerId};
 
+use crate::grids::{GridViews, Grids, PlacedMedium, LIVE_MEDIA};
 use crate::{FogGlobals, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
 
 /// Seconds of animation of the fog drawn (`VolumetricFogPass`), for the
@@ -40,7 +41,8 @@ pub fn tracer() -> Tracer {
         supported: Arc::new(|_| true),
         trace: Arc::new(|build, stream, id| {
             let clock = build.env.shared(FogClock::default).clone();
-            let pass = FogRaysPass::new(build.env.device, stream, id, clock);
+            let grids = build.env.shared(Grids::default).clone();
+            let pass = FogRaysPass::new(build.env.device, stream, id, clock, grids);
             build.graph.add_pass(Box::new(pass));
             Ok(())
         }),
@@ -66,6 +68,10 @@ struct FogRaysPass {
     stream: StreamPorts,
     /// The global rows and the local ones.
     media: [Port<Buffer>; 2],
+    /// What of the local media is given at points.
+    live_media: Opt<Value<Vec<PlacedMedium>>>,
+    grids: Grids,
+    sampler: wgpu::Sampler,
     list: DeferredCompute,
     trace: DeferredCompute,
     globals: wgpu::Buffer,
@@ -78,7 +84,13 @@ struct FogRaysPass {
 }
 
 impl FogRaysPass {
-    fn new(device: &wgpu::Device, stream: &Stream, id: TracerId, clock: FogClock) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        stream: &Stream,
+        id: TracerId,
+        clock: FogClock,
+        grids: Grids,
+    ) -> Self {
         use wgpu::util::DeviceExt;
         let module = helio_core::shader::module_with(
             device,
@@ -117,6 +129,9 @@ impl FogRaysPass {
         Self {
             stream: stream.declare_tracer(&mut io),
             media: [io.scene(GLOBAL_FOG_MEDIA), io.scene(LOCAL_FOG_MEDIA)],
+            live_media: io.payload(LIVE_MEDIA),
+            grids,
+            sampler: device.create_sampler(&point_sampler()),
             decls: io.into_ports(),
             list: pipeline("list_rows"),
             trace: pipeline(match stream.class {
@@ -141,6 +156,30 @@ impl FogRaysPass {
     }
 }
 
+/// Reads the media given at points.
+fn point_sampler() -> wgpu::SamplerDescriptor<'static> {
+    wgpu::SamplerDescriptor {
+        label: Some("Fog rays points"),
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    }
+}
+
+/// The media given at points, as the shader binds them.
+fn point_entries<'a>(
+    grids: &'a GridViews,
+    sampler: &'a wgpu::Sampler,
+) -> [wgpu::BindGroupEntry<'a>; 4] {
+    [
+        (10, grids.grids.as_entire_binding()),
+        (11, wgpu::BindingResource::TextureView(&grids.tiles)),
+        (12, wgpu::BindingResource::TextureView(&grids.points)),
+        (13, wgpu::BindingResource::Sampler(sampler)),
+    ]
+    .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+}
+
 impl RenderPass for FogRaysPass {
     fn name(&self) -> &'static str {
         "FogRays"
@@ -152,6 +191,12 @@ impl RenderPass for FogRaysPass {
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         self.seen = !crate::orthographic(ctx.camera_data);
+        let live = ctx.try_value(self.live_media);
+        self.grids.prepare(
+            (ctx.device, ctx.queue),
+            (ctx.frame_num, ctx.world_origin),
+            live.as_deref().map_or(&[], |live| &live[..]),
+        );
         let globals = FogGlobals::of_medium(ctx.world_origin, self.clock.seconds());
         ctx.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         ctx.write_buffer(&self.listed, 0, &[0; 16]);
@@ -168,6 +213,7 @@ impl RenderPass for FogRaysPass {
             [self.stream.header, self.stream.rays, self.stream.hits].map(|rows| ctx.buffer(rows));
         // An occlusion stream has none.
         let surfaces = self.stream.surfaces.map(|rows| ctx.buffer(rows));
+        let grids = self.grids.views(ctx.device);
         let entry = |binding, buffer: &'_ wgpu::Buffer| (binding, buffer.clone());
         let media = [entry(5, &global), entry(6, &local), entry(7, &self.listed)];
         let mut traced = vec![
@@ -179,14 +225,18 @@ impl RenderPass for FogRaysPass {
         ];
         traced.extend(surfaces.as_ref().map(|surfaces| entry(3, surfaces)));
         traced.extend(media.iter().cloned());
-        let group = |pipeline: &wgpu::ComputePipeline, buffers: &[(u32, wgpu::Buffer)]| {
-            let entries: Vec<_> = buffers
+        let points = point_entries(&grids, &self.sampler);
+        let group = |pipeline: &wgpu::ComputePipeline,
+                     buffers: &[(u32, wgpu::Buffer)],
+                     points: &[wgpu::BindGroupEntry<'_>]| {
+            let mut entries: Vec<_> = buffers
                 .iter()
                 .map(|(binding, buffer)| wgpu::BindGroupEntry {
                     binding: *binding,
                     resource: buffer.as_entire_binding(),
                 })
                 .collect();
+            entries.extend_from_slice(points);
             self.cache.bind_group(
                 ctx.device,
                 &wgpu::BindGroupDescriptor {
@@ -196,8 +246,8 @@ impl RenderPass for FogRaysPass {
                 },
             )
         };
-        let list = group(&self.list, &media);
-        let trace = group(&self.trace, &traced);
+        let list = group(&self.list, &media, &[]);
+        let trace = group(&self.trace, &traced, &points);
         let mut cmds = ctx.graphics_cmds();
         let mut pass = cmds.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("FogRays"),
@@ -233,7 +283,7 @@ fn density_sum(p: vec3<f32>) -> f32 {
     }
     for (var i = 0u; i < arrayLength(&local_media); i++) {
         let v = local_media[i];
-        if local_medium_active(v) { sum += density_at(p, world_config(v.medium), v.medium.planet) * local_shape(p, v); }
+        if local_medium_active(v) { sum += local_density(p, v); }
     }
     return sum;
 }
@@ -264,6 +314,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     fn trace(
         globals: &[GlobalFogRow],
         locals: &[LocalFogVolumeRow],
+        live: &[crate::PlacedMedium],
         origin: [f32; 3],
         dir: [f32; 3],
         reach: f32,
@@ -332,6 +383,10 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
             storage(bytemuck::bytes_of(&[5u32, 0, 0, 0])),
             storage(&[0; 64 * 64 * 4]),
         ];
+        let grids = Grids::default();
+        grids.prepare((&device, &queue), (0, glam::DVec3::ZERO), live);
+        let views = grids.views(&device);
+        let sampler = device.create_sampler(&point_sampler());
         let mut encoder = device.create_command_encoder(&Default::default());
         let trace: (&str, &[u32]) = if nearest {
             ("trace_nearest", &[0, 1, 2, 3, 4, 5, 6, 7, 8])
@@ -352,13 +407,16 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            let entries: Vec<_> = bindings
+            let mut entries: Vec<_> = bindings
                 .iter()
                 .map(|&binding| wgpu::BindGroupEntry {
                     binding,
                     resource: buffers[binding as usize].as_entire_binding(),
                 })
                 .collect();
+            if entry != "list_rows" {
+                entries.extend(point_entries(&views, &sampler));
+            }
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &pipeline.get_bind_group_layout(0),
@@ -506,7 +564,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         ];
         for (name, globals, locals, origin, dir, reach) in cases {
             for nearest in [false, true] {
-                let met = trace(globals, locals, *origin, *dir, *reach, nearest);
+                let met = trace(globals, locals, &[], *origin, *dir, *reach, nearest);
                 println!("{name}: {} of {}", met.through, met.expected);
                 assert!((0.05..0.95).contains(&met.expected), "{name} tests nothing");
                 // 65,536 draws: a deviation of at most 0.002.
@@ -533,6 +591,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         let met = trace(
             &[row(0.3, 1.0), row(0.1, 0.0)],
             &[],
+            &[],
             [0.0; 3],
             [0.0, 0.0, -1.0],
             100.0,
@@ -549,5 +608,75 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         println!("the denser's share {share}, mean distance {distance}");
         assert!((share - 0.75).abs() < 0.008, "{share}");
         assert!((distance - 2.5).abs() < 0.05, "{distance}");
+    }
+
+    /// Rays get through smoke given at points as its points say, and what they
+    /// meet has the colour and glow of the point.
+    #[test]
+    fn smoke_given_at_points_is_met_as_its_points_say() {
+        use helio_fog_api::{LiveMedium, MediumBlock, MediumPoint};
+        let across = MediumBlock::ACROSS;
+        // Denser along x, by half to the middle of each block's last point.
+        let points: Vec<MediumPoint> = (0..MediumBlock::POINTS)
+            .map(|i| {
+                let extinction = 0.02 * (i % across) as f32;
+                MediumPoint::new([0.5 * extinction; 3], extinction)
+            })
+            .collect();
+        let glow: Vec<_> = points
+            .iter()
+            .map(|point| MediumPoint::new([0.25 * point.0[3].to_f32(); 3], 0.0))
+            .collect();
+        let medium = LiveMedium {
+            edges: [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]],
+            side: 1,
+            blocks: [MediumBlock {
+                at: [0; 3],
+                points: points.into(),
+                glow: Some(glow.into()),
+            }]
+            .into(),
+        };
+        let placed = crate::PlacedMedium {
+            grid: 2,
+            position: glam::DVec3::new(9.0, 0.0, 0.0),
+            rotation: glam::DQuat::IDENTITY,
+            medium,
+        };
+        let mut row = LocalFogVolumeRow::new([5.0, -4.0, -4.0], [13.0, 4.0, 4.0], fog(0, 1.0, 0.0));
+        row.grid = 2;
+        for nearest in [false, true] {
+            let met = trace(
+                &[],
+                &[row],
+                std::slice::from_ref(&placed),
+                [0.0, 0.3, 0.1],
+                [1.0, 0.0, 0.0],
+                50.0,
+                nearest,
+            );
+            println!("{} of {}", met.through, met.expected);
+            // 0.01 to 0.33 a metre over 8 m.
+            assert!(
+                (met.expected - (-8.0f32 * 0.17).exp()).abs() < 2e-3,
+                "{}",
+                met.expected
+            );
+            assert!(
+                (met.through - met.expected).abs() < 0.008,
+                "{}",
+                met.through
+            );
+            for (hit, row) in met
+                .hits
+                .iter()
+                .zip(&met.rows)
+                .filter(|(hit, _)| hit.t > 0.0)
+            {
+                assert!((5.0..13.0).contains(&hit.t), "{}", hit.t);
+                let albedo = (row.normal & 0xffff) as f32 / 65535.0;
+                assert!(!nearest || (albedo - 0.5).abs() < 0.01, "{albedo}");
+            }
+        }
     }
 }

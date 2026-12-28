@@ -1,0 +1,13 @@
+[package]
+name = "helio-fog-api"
+version = "0.1.0"
+edition = "2021"
+description = "The fog plugin's public contract: a medium that another plugin simulates, for the fog to show."
+license = "MPL-2.0"
+
+[dependencies]
+bytemuck = { workspace = true, features = ["derive"] }
+half = { version = "2", features = ["bytemuck"] }
+
+[lints]
+workspace = true

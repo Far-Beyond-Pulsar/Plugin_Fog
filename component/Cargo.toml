@@ -14,6 +14,9 @@ default = ["gpu"]
 # The rendering half: the rows, the passes and their settings. A dedicated
 # server builds the components without it.
 gpu = [
+    "dep:glam",
+    "dep:helio-fog-api",
+    "dep:profiling",
     "dep:wgpu",
     "dep:helio-feature-api",
     "dep:helio-scene-join",
@@ -40,6 +43,10 @@ bytemuck = { workspace = true, features = ["derive"] }
 wgpu = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
+# The media that other plugins simulate, and where they are.
+helio-fog-api = { workspace = true, optional = true }
+glam = { workspace = true, optional = true }
+profiling = { workspace = true, optional = true }
 helio-pass-volumetric-fog = { path = "../feature", default-features = false }
 helio-pass-ray-fog = { path = "../feature/ray", default-features = false }
 

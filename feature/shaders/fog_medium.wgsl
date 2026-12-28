@@ -1,6 +1,9 @@
 // The fog's medium: what the rows say of a point, the same for the froxel grid
 // (volumetric_fog.wgsl) and for the rays that meet it (fog_rays.wgsl). A
-// shader that reads it declares `fog_globals: FogGlobals`.
+// shader that reads it declares `fog_globals: FogGlobals`, a linear clamping
+// `linear_samp`, and the media that are given at points (`grids.rs`):
+// `medium_grids: array<MediumGrid, MOST_GRIDS>`, `medium_tiles:
+// texture_3d<u32>` and `medium_points: texture_3d<f32>`.
 
 // ── Fog config ──────────────────────────────────────────────────────────────
 // A medium's evaluation parameters (`world_config` converts a world medium),
@@ -65,7 +68,11 @@ struct WorldMedium {
 }
 struct LocalMedium {
     bounds_min: vec4<f32>, bounds_max: vec4<f32>, medium: WorldMedium,
-    edge_fade: f32, _pad0: f32, _pad1: f32, _pad2: f32,
+    edge_fade: f32,
+    // Which of `medium_grids` says what it is at each point, from 1; the
+    // medium's own values then scale that. 0: none does.
+    grid: u32,
+    _pad1: f32, _pad2: f32,
 }
 
 fn finite_clamp(v: f32, lo: f32, hi: f32) -> f32 {
@@ -144,6 +151,64 @@ const SMOKE_SCALE: f32 = 0.24;
 const SMOKE_DRIFT: vec3<f32> = vec3<f32>(0.10, 0.24, 0.055);
 fn smoke_velocity() -> vec3<f32> { return SMOKE_DRIFT / SMOKE_SCALE; }
 
+// ── Media given at points ───────────────────────────────────────────────────
+
+// `GpuGrid` (grids.rs): from the frame's space to blocks of the grid, and the
+// box of the blocks it has. `high.w`: the most it stops a metre anywhere.
+struct MediumGrid {
+    rows: array<vec4<f32>, 3>,
+    low: vec4<f32>,
+    high: vec4<f32>,
+}
+const MOST_GRIDS: u32 = 128u;
+// Blocks a side of a grid, a block's own points, those with its border, and
+// the tiles of `medium_points` along x and y.
+const GRID_SIDE: u32 = 8u;
+const BLOCK_POINTS: f32 = 16.0;
+const TILE_POINTS: f32 = 18.0;
+const TILES_ACROSS: u32 = 8u;
+const NO_TILE: u32 = 0xffffu;
+
+// Frame point `p` in blocks of the grid.
+fn grid_place(grid: u32, p: vec3<f32>) -> vec3<f32> {
+    let at = vec4<f32>(p, 1.0);
+    return vec3<f32>(dot(medium_grids[grid].rows[0], at), dot(medium_grids[grid].rows[1], at),
+        dot(medium_grids[grid].rows[2], at));
+}
+
+// Blocks a metre along `dir`.
+fn grid_way(grid: u32, dir: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(dot(medium_grids[grid].rows[0].xyz, dir), dot(medium_grids[grid].rows[1].xyz, dir),
+        dot(medium_grids[grid].rows[2].xyz, dir));
+}
+
+// The tiles of the block at a place in the grid: what the medium is there, and
+// what it glows (`NO_TILE`: nothing).
+fn grid_tiles(grid: u32, at: vec3<f32>) -> vec2<u32> {
+    if any(at < vec3<f32>(0.0)) || any(at >= vec3<f32>(f32(GRID_SIDE))) { return vec2<u32>(NO_TILE); }
+    return textureLoad(medium_tiles, vec3<u32>(at) + vec3<u32>(0u, 0u, GRID_SIDE * grid), 0).xy;
+}
+
+fn tile_at(tile: u32, at: vec3<f32>) -> vec4<f32> {
+    if tile == NO_TILE { return vec4<f32>(0.0); }
+    let corner = vec3<u32>(tile % TILES_ACROSS, tile / TILES_ACROSS % TILES_ACROSS, tile / (TILES_ACROSS * TILES_ACROSS));
+    let point = vec3<f32>(corner) * TILE_POINTS + 1.0 + fract(at) * BLOCK_POINTS;
+    return textureSampleLevel(medium_points, linear_samp, point / vec3<f32>(textureDimensions(medium_points)), 0.0);
+}
+
+// What a medium given at points stops a metre at frame point `p`, before its
+// row scales it.
+fn grid_density(grid: u32, p: vec3<f32>) -> f32 {
+    let at = grid_place(grid, p);
+    return tile_at(grid_tiles(grid, at).x, at).a;
+}
+
+// Where along `dir` from `p` the blocks are that a grid has.
+fn grid_span(grid: u32, p: vec3<f32>, dir: vec3<f32>, distance: f32) -> vec2<f32> {
+    return ray_box(grid_place(grid, p), grid_way(grid, dir), medium_grids[grid].low.xyz,
+        medium_grids[grid].high.xyz, distance);
+}
+
 fn world_config(m: WorldMedium) -> FogUniforms {
     var f: FogUniforms;
     f.fog_enabled = m.enabled;
@@ -159,6 +224,13 @@ fn local_shape(p: vec3<f32>, v: LocalMedium) -> f32 {
     if v.edge_fade <= 0.0 { return 1.0; }
     let edge = min(p - v.bounds_min.xyz, v.bounds_max.xyz - p);
     return smoothstep(0.0, v.edge_fade, min(edge.x, min(edge.y, edge.z)));
+}
+
+// The density of a local medium at `p`, whatever gives it.
+fn local_density(p: vec3<f32>, v: LocalMedium) -> f32 {
+    let config = world_config(v.medium);
+    if v.grid != 0u { return config.fog_density * grid_density(v.grid - 1u, p) * local_shape(p, v); }
+    return density_at(p, config, v.medium.planet) * local_shape(p, v);
 }
 
 // Clip the light segment to each local volume before quadrature; a small dense
