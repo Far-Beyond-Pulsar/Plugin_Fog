@@ -20,8 +20,7 @@ use helio_light_api::{GpuLight, LightType, LIGHT_LIST};
 use helio_pass_volumetric_fog::grids::Grids;
 use helio_pass_volumetric_fog::shadow::FogShadowPass;
 use helio_pass_volumetric_fog::{
-    GlobalFogRow, LocalFogVolumeRow, PlacedMedium, VolumetricFogPass, VolumetricFogSettingsRow,
-    LIVE_MEDIA, LOCAL_FOG_MEDIA, VOLUMETRIC_FOG_SETTINGS,
+    GlobalFogRow, LocalFogVolumeRow, PlacedMedium, VolumetricFogPass, LIVE_MEDIA, LOCAL_FOG_MEDIA,
 };
 use read_fog::ReadFog;
 use wgpu::util::DeviceExt;
@@ -77,6 +76,7 @@ struct Sun {
     map: Port<Texture>,
     frame: Port<Buffer>,
     maps: Maps,
+    to_sun: Vec3,
     empty: wgpu::RenderPipeline,
 }
 
@@ -95,7 +95,7 @@ fn fs() -> @location(0) vec4<f32> { return sun_low_nothing(); }
 ";
 
 impl Sun {
-    fn new(device: &wgpu::Device, maps: Maps) -> Self {
+    fn new(device: &wgpu::Device, maps: Maps, to_sun: Vec3) -> Self {
         let snippets = [
             sun_transmittance::SNIPPET,
             sun_transmittance::WRITER_SNIPPET,
@@ -130,6 +130,7 @@ impl Sun {
             map,
             frame,
             maps,
+            to_sun,
             empty,
         }
     }
@@ -147,8 +148,8 @@ impl RenderPass for Sun {
         ports.publish_buffer(self.frame, &self.maps.frame);
     }
     fn execute(&mut self, ctx: &mut PassContext) -> helio_core::Result<()> {
-        let forward = -TO_SUN;
-        let right = forward.cross(Vec3::Z).normalize();
+        let forward = -self.to_sun;
+        let right = forward.any_orthonormal_vector();
         let [near, far] = sun_transmittance::LOW_HALF_METRES.map(|m| m / 1000.0);
         let low = [
             right.extend(1.0),
@@ -192,25 +193,25 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 ";
 
-/// The colour of the media's layer at its middle.
+/// The colour of the media's layer in a row across its middle.
 const LAYER: &str = "
 @group(0) @binding(0) var layer: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> seen: array<vec4<f32>, 16>;
 @compute @workgroup_size(1) fn main() {
     let size = vec2<f32>(textureDimensions(layer));
     for (var i = 0u; i < 16u; i++) {
-        let at = vec2<f32>(0.44, 0.33) + vec2<f32>(vec2<u32>(i % 4u, i / 4u)) * 0.04;
+        let at = vec2<f32>(0.4625 + 0.005 * f32(i), 0.42);
         seen[i] = textureLoad(layer, vec2<u32>(at * size), 0);
     }
 }
 ";
 
-/// The smoke as a fluid world gives it, turned by `turned`.
-fn smoke(turned: Quat) -> PlacedMedium {
+/// A cube of smoke as a fluid world gives it, turned by `turned`.
+fn smoke(grid: u32, middle: Vec3, turned: Quat) -> PlacedMedium {
     let points = vec![MediumPoint::new([0.9 * EXTINCTION; 3], EXTINCTION); MediumBlock::POINTS];
     PlacedMedium {
-        grid: 3,
-        position: MIDDLE.as_dvec3(),
+        grid,
+        position: middle.as_dvec3(),
         rotation: DQuat::from_array(turned.to_array().map(f64::from)),
         medium: LiveMedium {
             edges: [[SIDE, 0., 0.], [0., SIDE, 0.], [0., 0., SIDE]],
@@ -234,8 +235,15 @@ struct Seen {
     layer: Vec<f32>,
 }
 
-/// The smoke, turned, in a frame whose map its shadow is in, or is not.
-fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
+/// Cubes of smoke, turned, in a frame whose map their shadow is in, or is not.
+fn drawn(
+    gpu: &Gpu,
+    middles: &[Vec3],
+    turned: Quat,
+    to_sun: Vec3,
+    casts: bool,
+    points: &[Vec3],
+) -> Seen {
     let (device, queue) = gpu;
     let init = |contents: &[u8], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -248,7 +256,7 @@ fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
     let sun = GpuLight {
         light_type: LightType::Directional as u32,
-        direction_outer: (-TO_SUN).extend(0.0).to_array(),
+        direction_outer: (-to_sun).extend(0.0).to_array(),
         color_intensity: [1.0, 1.0, 1.0, 10.0],
         shadow_index: u32::MAX,
         god_rays_enabled: 1,
@@ -264,24 +272,24 @@ fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
             .iter()
             .sum()
     }));
-    let mut row = LocalFogVolumeRow::new(
-        (MIDDLE - half).to_array(),
-        (MIDDLE + half).to_array(),
-        GlobalFogRow {
-            enabled: 1,
-            extinction: 1.0,
-            albedo: [1.0; 3],
-            ..Default::default()
-        },
-    );
-    row.grid = 3;
     // The first row is a hole.
-    let local = [bytemuck::Zeroable::zeroed(), row];
-    let settings = VolumetricFogSettingsRow {
-        max_distance: 60.0,
-        temporal_blend: 1.0,
-        ..Default::default()
-    };
+    let mut local = vec![bytemuck::Zeroable::zeroed()];
+    let mut live = Vec::new();
+    for (grid, middle) in (3..).zip(middles) {
+        let mut row = LocalFogVolumeRow::new(
+            (middle - half).to_array(),
+            (middle + half).to_array(),
+            GlobalFogRow {
+                enabled: 1,
+                extinction: 1.0,
+                albedo: [1.0; 3],
+                ..Default::default()
+            },
+        );
+        row.grid = grid;
+        local.push(row);
+        live.push(smoke(grid, *middle, turned));
+    }
     let handles = [
         (
             LIGHT_LIST,
@@ -292,11 +300,6 @@ fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
             LOCAL_FOG_MEDIA.name(),
             size_of::<LocalFogVolumeRow>(),
             init(bytemuck::cast_slice(&local), rows),
-        ),
-        (
-            VOLUMETRIC_FOG_SETTINGS.name(),
-            size_of::<VolumetricFogSettingsRow>(),
-            init(bytemuck::bytes_of(&settings), rows),
         ),
     ]
     .map(|(name, row_bytes, buffer)| {
@@ -324,7 +327,7 @@ fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
     let maps = Maps::new(device, vec![LOCAL_FOG_MEDIA.name()]);
     let grids = Grids::default();
     let mut graph = helio_core::RenderGraph::new_with_external_device(device, queue);
-    graph.add_pass(Box::new(Sun::new(device, maps.clone())));
+    graph.add_pass(Box::new(Sun::new(device, maps.clone(), to_sun)));
     if casts {
         let shadow = FogShadowPass::new(device, maps.clone(), grids.clone());
         graph.add_pass(Box::new(shadow));
@@ -333,7 +336,8 @@ fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
     graph.add_pass(Box::new(
         ReadFog::new(pipeline(LAYER, &[]), layer.clone()).layer(),
     ));
-    const SIZE: [u32; 2] = [640, 360];
+    // The froxels are an odd number across: a column is in the middle.
+    const SIZE: [u32; 2] = [429, 242];
     graph.lock(SIZE[0], SIZE[1]);
     let target = |format| {
         device
@@ -359,7 +363,10 @@ fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
         target(wgpu::TextureFormat::Rgba16Float),
         target(wgpu::TextureFormat::Depth32Float),
     );
-    let projection = helio_core::depth::perspective(1.0, 16.0 / 9.0, 0.1);
+    // As a frame that is drawn finer over time.
+    let jitter = [0.0014, 0.0038];
+    let projection = Mat4::from_translation(Vec3::new(jitter[0], jitter[1], 0.0))
+        * helio_core::depth::perspective(1.0, 16.0 / 9.0, 0.1);
     let data = GpuCameraUniforms::new(
         Mat4::IDENTITY,
         projection,
@@ -367,7 +374,7 @@ fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
         0.1,
         100.0,
         0,
-        [0.0; 2],
+        jitter,
         projection,
     );
     let mut frame = Frame {
@@ -378,7 +385,7 @@ fn drawn(gpu: &Gpu, turned: Quat, casts: bool, points: &[Vec3]) -> Seen {
         count: 0,
     };
     let mut payloads = helio_core::ScenePayloads::default();
-    payloads.insert(&LIVE_MEDIA, Arc::new(vec![smoke(turned)]));
+    payloads.insert(&LIVE_MEDIA, Arc::new(live));
     frame.projection.set_payloads(payloads);
     // Enough for the graph to have read which rows are live.
     for _ in 0..4 {
@@ -466,7 +473,7 @@ fn smoke_takes_from_the_sun_what_is_on_its_way() {
             MIDDLE - TO_SUN * 30.0 + Vec3::Z * (SIDE * 0.5 + 2.5),
         ];
         let way = [inside, 0.5 * inside, 0.25 * inside, 0.0, 0.0];
-        let seen = drawn(&gpu, turned, true, &points);
+        let seen = drawn(&gpu, &[MIDDLE], turned, TO_SUN, true, &points);
         for ((point, way), let_through) in points.iter().zip(way).zip(&seen.let_through) {
             let expected = (-EXTINCTION * way).exp();
             eprintln!("{point}: {let_through:?}, expected {expected}");
@@ -486,7 +493,8 @@ fn smoke_does_not_shade_itself_twice() {
         return;
     };
     let turned = Quat::from_rotation_y(0.4);
-    let [alone, casting] = [false, true].map(|casts| drawn(&gpu, turned, casts, &[MIDDLE]));
+    let [alone, casting] =
+        [false, true].map(|casts| drawn(&gpu, &[MIDDLE], turned, TO_SUN, casts, &[MIDDLE]));
     assert_eq!(alone.let_through[0], [1.0; 2]);
     assert!(casting.let_through[0][0] < 0.5);
     let mut lit = 0;
@@ -496,4 +504,28 @@ fn smoke_does_not_shade_itself_twice() {
         assert!((alone[0] - casting[0]).abs() < 0.02 * alone[0].max(0.01));
     }
     assert!(lit > 8, "the smoke is seen");
+}
+
+/// The eye and the sun are in the plane where two cubes meet, and so is the
+/// middle column of the froxels, as near as rounding has it.
+#[test]
+fn smoke_in_two_cubes_is_as_dark_where_they_meet() {
+    let Some(gpu) = gpu() else {
+        return;
+    };
+    let to_sun = Vec3::new(0.0, 0.8, 0.6);
+    let cubes = [-0.5, 0.5].map(|side| Vec3::new(side * SIDE, 2.0, -20.0));
+    let below = Vec3::new(0.0, 2.0, -20.0) - to_sun * 30.0;
+    let points = [-1.0, 0.0, 1.0].map(|x| below + Vec3::X * x);
+    let seen = drawn(&gpu, &cubes, Quat::IDENTITY, to_sun, true, &points);
+    let expected = (-EXTINCTION * SIDE / 0.8).exp();
+    eprintln!("{:?}, expected {expected}", seen.let_through);
+    for let_through in seen.let_through.as_flattened() {
+        assert!((let_through - expected).abs() < 0.02, "{let_through}");
+    }
+    let lit: Vec<f32> = seen.layer.chunks(4).map(|colour| colour[0]).collect();
+    eprintln!("{lit:?}");
+    for lit in lit.windows(2) {
+        assert!((lit[0] / lit[1] - 1.0).abs() < 0.03, "{lit:?}");
+    }
 }

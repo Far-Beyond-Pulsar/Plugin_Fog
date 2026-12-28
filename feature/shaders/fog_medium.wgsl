@@ -203,17 +203,46 @@ fn tile_within(tile: u32, within: vec3<f32>) -> vec4<f32> {
     return textureSampleLevel(medium_points, linear_samp, point / vec3<f32>(textureDimensions(medium_points)), 0.0);
 }
 
+// Of a block: how wide the edge of a cube of them is. Two that meet have half
+// each there, so that a ray along the plane between them meets the medium once,
+// whichever side rounding puts it.
+const CUBE_EDGE: f32 = 1e-3;
+// Metres that the bounds of a grid's row are wider for it: more than that edge.
+const GRID_SLACK: f32 = 0.01;
+
+// How much of a medium is at a place in its grid: all of it but at its edge.
+fn grid_part(grid: u32, place: vec3<f32>) -> f32 {
+    let inside = min(place - medium_grids[grid].low.xyz, medium_grids[grid].high.xyz - place);
+    let part = clamp(inside / CUBE_EDGE + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
+    return part.x * part.y * part.z;
+}
+
+// The place in one of its blocks nearest a place in a grid.
+fn grid_block(grid: u32, place: vec3<f32>) -> vec3<f32> {
+    return clamp(place, medium_grids[grid].low.xyz, medium_grids[grid].high.xyz - 1e-5);
+}
+
 // What a medium given at points stops a metre at frame point `p`, before its
 // row scales it.
 fn grid_density(grid: u32, p: vec3<f32>) -> f32 {
-    let at = grid_place(grid, p);
-    return tile_at(grid_tiles(grid, at).x, at).a;
+    let place = grid_place(grid, p);
+    let at = grid_block(grid, place);
+    return tile_at(grid_tiles(grid, at).x, at).a * grid_part(grid, place);
 }
 
 // Where along `dir` from `p` the blocks are that a grid has.
 fn grid_span(grid: u32, p: vec3<f32>, dir: vec3<f32>, distance: f32) -> vec2<f32> {
-    return ray_box(grid_place(grid, p), grid_way(grid, dir), medium_grids[grid].low.xyz,
-        medium_grids[grid].high.xyz, distance);
+    return ray_box(grid_place(grid, p), grid_way(grid, dir), medium_grids[grid].low.xyz - 0.5 * CUBE_EDGE,
+        medium_grids[grid].high.xyz + 0.5 * CUBE_EDGE, distance);
+}
+
+// Where along `dir` from `p` a local medium may be.
+fn local_span(v: LocalMedium, p: vec3<f32>, dir: vec3<f32>, distance: f32) -> vec2<f32> {
+    if v.grid == 0u { return ray_box(p, dir, v.bounds_min.xyz, v.bounds_max.xyz, distance); }
+    let bounds = ray_box(p, dir, v.bounds_min.xyz - GRID_SLACK, v.bounds_max.xyz + GRID_SLACK, distance);
+    if bounds.x >= bounds.y { return bounds; }
+    let blocks = grid_span(v.grid - 1u, p, dir, distance);
+    return vec2<f32>(max(bounds.x, blocks.x), min(bounds.y, blocks.y));
 }
 
 fn world_config(m: WorldMedium) -> FogUniforms {
@@ -227,7 +256,8 @@ fn world_config(m: WorldMedium) -> FogUniforms {
 }
 
 fn local_shape(p: vec3<f32>, v: LocalMedium) -> f32 {
-    if any(p < v.bounds_min.xyz) || any(p > v.bounds_max.xyz) { return 0.0; }
+    let slack = select(0.0, GRID_SLACK, v.grid != 0u);
+    if any(p < v.bounds_min.xyz - slack) || any(p > v.bounds_max.xyz + slack) { return 0.0; }
     if v.edge_fade <= 0.0 { return 1.0; }
     let edge = min(p - v.bounds_min.xyz, v.bounds_max.xyz - p);
     return smoothstep(0.0, v.edge_fade, min(edge.x, min(edge.y, edge.z)));

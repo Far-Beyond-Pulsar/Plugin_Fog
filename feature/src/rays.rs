@@ -675,7 +675,9 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
                 .zip(&met.rows)
                 .filter(|(hit, _)| hit.t > 0.0)
             {
-                assert!((5.0..13.0).contains(&hit.t), "{}", hit.t);
+                // The edge of a cube is a thousandth of a block wide (`CUBE_EDGE`),
+                // half of it outside.
+                assert!((4.996..13.004).contains(&hit.t), "{}", hit.t);
                 let albedo = (row.normal & 0xffff) as f32 / 65535.0;
                 assert!(!nearest || (albedo - 0.5).abs() < 0.01, "{albedo}");
             }

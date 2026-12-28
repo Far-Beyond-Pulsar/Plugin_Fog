@@ -133,11 +133,6 @@ const TILE_MEDIA: u32 = 64u;
 var<workgroup> wg_tile_count: atomic<u32>;
 var<workgroup> wg_tile_media: array<u32, TILE_MEDIA>;
 
-// Of a block: how wide the edge of a cube of them is. Two that meet have half
-// each there, so that a ray along the plane between them meets the medium once,
-// whichever side rounding puts it.
-const CUBE_EDGE: f32 = 1e-3;
-
 struct Live {
     extinction: f32,
     scattering: vec3<f32>,
@@ -161,14 +156,11 @@ fn block_left(at: vec3<f32>, way: vec3<f32>) -> f32 {
 /// values scale those.
 fn live_at(v: LocalMedium, p: vec3<f32>, dir: vec3<f32>, apart: f32) -> Live {
     let grid = v.grid - 1u;
-    let low = medium_grids[grid].low.xyz;
-    let high = medium_grids[grid].high.xyz;
     let place = grid_place(grid, p);
-    let at = clamp(place, low, high - 1e-5);
+    let at = grid_block(grid, place);
     let tiles = grid_tiles(grid, at);
     if tiles.x == NO_TILE { return Live(0.0, vec3<f32>(0.0), vec3<f32>(0.0), block_left(at, grid_way(grid, dir))); }
-    let part = clamp(min(place - low, high - place) / CUBE_EDGE + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
-    var shape = part.x * part.y * part.z;
+    var shape = grid_part(grid, place);
     if v.edge_fade > 0.0 { shape *= local_shape(p, v); }
     var much = shape;
     var burns = shape;
@@ -247,11 +239,7 @@ fn cs_march(
     for (var i = 0u; i < near_by; i++) {
         let row = wg_tile_media[i];
         let v = local_media[row];
-        let grid = v.grid - 1u;
-        let bounds = ray_box(eye, dir, v.bounds_min.xyz - 0.01, v.bounds_max.xyz + 0.01, surface);
-        let blocks = ray_box(grid_place(grid, eye), grid_way(grid, dir), medium_grids[grid].low.xyz - 0.5 * CUBE_EDGE,
-            medium_grids[grid].high.xyz + 0.5 * CUBE_EDGE, surface);
-        let span = vec2<f32>(max(bounds.x, blocks.x), min(bounds.y, blocks.y));
+        let span = local_span(v, eye, dir, surface);
         if span.x >= span.y { continue; }
         var at = count;
         for (; at > 0u; at--) { if spans[at - 1u].x <= span.x { break; } }

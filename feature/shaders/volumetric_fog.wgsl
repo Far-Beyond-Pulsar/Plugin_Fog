@@ -520,11 +520,7 @@ fn local_media_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) ->
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
         if !local_medium_active(v) { continue; }
-        var segment = ray_box(p, dir, v.bounds_min.xyz, v.bounds_max.xyz, distance);
-        if v.grid != 0u && segment.y > segment.x {
-            let within = grid_span(v.grid - 1u, p, dir, distance);
-            segment = vec2<f32>(max(segment.x, within.x), min(segment.y, within.y));
-        }
+        let segment = local_span(v, p, dir, distance);
         let length = segment.y - segment.x;
         if length <= 0.0 { continue; }
         if v.grid != 0u { live_left = max(live_left, segment.y); }

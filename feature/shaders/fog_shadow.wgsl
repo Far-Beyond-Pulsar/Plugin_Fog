@@ -71,19 +71,16 @@ fn vs_cast(@builtin(vertex_index) vertex: u32, @builtin(instance_index) grid: u3
 fn fs_cast(in: Cast) -> @location(0) vec4<f32> {
     let maps = sun_transmittance_frame.low;
     let v = local_media[in.row];
-    let grid = v.grid - 1u;
     let light = maps.forward.xyz;
     // Far enough up the light to be before the box, which `ray_box` starts from.
     let middle = 0.5 * (v.bounds_min.xyz + v.bounds_max.xyz);
-    let radius = 0.5 * distance(v.bounds_min.xyz, v.bounds_max.xyz);
+    let radius = 0.5 * distance(v.bounds_min.xyz, v.bounds_max.xyz) + GRID_SLACK;
     let on_plane = cameras[0].position_near.xyz + sun_low_point(maps, cascade_of(), in.at);
     let first = dot(middle - on_plane, light) - radius;
     let origin = on_plane + light * first;
-    let bounds = ray_box(origin, light, v.bounds_min.xyz, v.bounds_max.xyz, 2.0 * radius);
-    let blocks = grid_span(grid, origin, light, 2.0 * radius);
-    let span = vec2<f32>(max(bounds.x, blocks.x), min(bounds.y, blocks.y));
+    let span = local_span(v, origin, light, 2.0 * radius);
     if span.x >= span.y { discard; }
-    let points = (span.y - span.x) * length(grid_way(grid, light)) * BLOCK_POINTS;
+    let points = (span.y - span.x) * length(grid_way(v.grid - 1u, light)) * BLOCK_POINTS;
     let steps = clamp(ceil(points * 0.5), 1.0, MOST_STEPS);
     let dt = (span.y - span.x) / steps;
     var depth = 0.0;

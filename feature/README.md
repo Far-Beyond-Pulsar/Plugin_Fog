@@ -96,6 +96,10 @@ around them takes by their own march, since light that scatters more than once n
 left; they read the map where the light leaves the smoke. Against the same smoke without the map they differ by half a
 percent (`tests/smoke_shadow.rs`).
 
+Where two cubes of blocks meet, each has half of the medium in an edge a thousandth of a block wide (`grid_part`), and
+every reader asks for it the same way (`local_span`, `grid_density`): a ray along that plane meets the smoke once,
+whichever side rounding puts it.
+
 ## Rays that meet the fog
 
 `rays::tracer` is the fog's medium tracer on the frame's ray streams
