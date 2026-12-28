@@ -509,9 +509,10 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     assert_eq!(&v[9..12], &[96., 54., 64.]);
     assert_eq!(
         bytemuck::cast_slice::<u8, u32>(&dispatch),
-        // inject, cull, then integrate over the allocated 192x108 columns,
-        // then the resolved range (40 m) published for compositing.
-        &[12, 7, 64, 12, 7, 16, 24, 14, 1, 40f32.to_bits()]
+        // inject, cull (12x7x16 clusters, 4x4x4 a group), then integrate over
+        // the allocated 192x108 columns, then the resolved range (40 m)
+        // published for compositing.
+        &[12, 7, 64, 3, 2, 4, 24, 14, 1, 40f32.to_bits()]
     );
     assert_eq!(sample(&world).0[13], 1.0, "unchanged history is reusable");
     settings_value.quality = 1;
@@ -583,6 +584,120 @@ fn point_light(shadow_strength: f32) -> [u32; helio_light_api::GPU_LIGHT_BYTES /
     words[19] = shadow_strength.to_bits();
     words[20] = 1f32.to_bits();
     words
+}
+
+/// The groups `cs_classify` asks for reach every cluster of the grid, the
+/// ones past the last whole group too, and write none outside it. A light that
+/// reaches the whole grid is in each, one that reaches nothing in none.
+#[test]
+fn every_cluster_of_the_grid_gets_its_lights() {
+    let (device, queue) = gpu();
+    let scene = scene(device.clone(), queue.clone());
+    let shader = helio_core::shader::module(
+        &device,
+        "cluster coverage",
+        &helio_pass_volumetric_fog::shader_source(),
+    );
+    let classify = pipeline(&device, &shader, "cs_classify");
+    let cull = pipeline(&device, &shader, "cs_cull");
+    let uniform = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+    let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
+    let mut fog_words = [0f32; 16];
+    fog_words[5] = 40.0; // fog_max_distance
+    let fog = buffer(&device, bytemuck::cast_slice(&fog_words), uniform);
+    let mut global_words = [0u32; helio_pass_volumetric_fog::FOG_GLOBALS_BYTES / 4];
+    global_words[8..12].copy_from_slice(&[192, 108, 128, 1]);
+    let globals = buffer(&device, bytemuck::cast_slice(&global_words), uniform);
+    let mut everywhere = point_light(0.0);
+    everywhere[3] = 1000f32.to_bits();
+    let mut nowhere = point_light(0.0);
+    nowhere[..4].copy_from_slice(&[1e5f32.to_bits(), 0, 0, 1f32.to_bits()]);
+    let lights = buffer(
+        &device,
+        bytemuck::cast_slice(&[nowhere, everywhere]),
+        storage,
+    );
+    let media = buffer(
+        &device,
+        bytemuck::bytes_of(&helio_pass_volumetric_fog::GlobalFogRow {
+            extinction: 0.1,
+            ..Default::default()
+        }),
+        storage,
+    );
+    let local = buffer(
+        &device,
+        &[0; std::mem::size_of::<helio_pass_volumetric_fog::LocalFogVolumeRow>()],
+        storage,
+    );
+    const CLUSTER_WORDS: usize = 65;
+    const UNTOUCHED: u32 = 0xdead_beef;
+    // Standard, high, and grids that fill no group evenly.
+    for grid in [[96u32, 54, 64], [160, 90, 96], [192, 108, 128], [72, 8, 20]] {
+        let [x, y, z] = [
+            grid[0].div_ceil(8),
+            grid[1].div_ceil(8),
+            grid[2].div_ceil(4),
+        ];
+        let count = (x * y * z) as usize;
+        let mut list = [0u32; 480];
+        list[8..11].copy_from_slice(&grid); // ActiveMedia::grid
+        list[11] = 1; // render_enabled
+        let list = buffer(&device, bytemuck::cast_slice(&list), storage);
+        let clusters = buffer(
+            &device,
+            bytemuck::cast_slice(&vec![UNTOUCHED; (count + 64) * CLUSTER_WORDS]),
+            storage,
+        );
+        let indirect = buffer(&device, &[0; 40], storage | wgpu::BufferUsages::INDIRECT);
+        let classify_bg = group(
+            &device,
+            &classify,
+            &[
+                (1, &fog),
+                (2, &globals),
+                (3, &lights),
+                (12, &list),
+                (13, &indirect),
+                (14, &media),
+                (15, &local),
+            ],
+        );
+        let cull_bg = group(
+            &device,
+            &cull,
+            &[
+                (0, &scene.camera),
+                (1, &fog),
+                (3, &lights),
+                (12, &list),
+                (19, &clusters),
+            ],
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        run(
+            &mut CommandRecorder::from_encoder(&mut encoder),
+            &classify,
+            &classify_bg,
+        );
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&cull);
+            pass.set_bind_group(0, &cull_bg, &[]);
+            pass.dispatch_workgroups_indirect(&indirect, 12);
+        }
+        queue.submit([encoder.finish()]);
+        let bytes = read(&device, &queue, &clusters);
+        let words = bytemuck::cast_slice::<u8, u32>(&bytes);
+        for (i, cluster) in words.chunks_exact(CLUSTER_WORDS).enumerate() {
+            let want = if i < count {
+                [1, 1] // one light, row 1
+            } else {
+                [UNTOUCHED; 2]
+            };
+            assert_eq!(cluster[..2], want, "grid {grid:?}, cluster {i} of {count}");
+        }
+    }
 }
 
 #[test]

@@ -339,9 +339,10 @@ fn cs_classify(@builtin(local_invocation_index) lid: u32) {
     dispatch[0] = tiles.x * media_list.has_medium;
     dispatch[1] = tiles.y;
     dispatch[2] = media_list.grid.z;
-    dispatch[3] = tiles.x * media_list.has_medium;
-    dispatch[4] = tiles.y;
-    dispatch[5] = (media_list.grid.z + 3u) / 4u;
+    let cull = (cluster_counts() + vec3<u32>(CULL_GROUP - 1u)) / CULL_GROUP;
+    dispatch[3] = cull.x * media_list.has_medium;
+    dispatch[4] = cull.y;
+    dispatch[5] = cull.z;
     // Integration rewrites the whole grid. With no medium this frame or last,
     // the grid already holds the neutral (0,0,0,1) and needs no work at all.
     let integrate = select(0u, 1u, media_list.has_medium != 0u || was_active != 0u);
@@ -369,13 +370,23 @@ fn light_index(i: u32) -> u32 { return media_list.lights[i]; }
 // driver's watchdog.
 const FOG_MAX_FROXEL_LIGHTS: u32 = 4096u;
 
+// The clusters the grid is cut into, 8x8x4 froxels each.
+fn cluster_counts() -> vec3<u32> {
+    return (media_list.grid + vec3<u32>(7u, 7u, 3u)) / vec3<u32>(8u, 8u, 4u);
+}
+
 fn cluster_index(tile: vec3<u32>) -> u32 {
-    let tiles = (media_list.grid.xy + vec2<u32>(7)) / 8u;
+    let tiles = cluster_counts();
     return (tile.z * tiles.y + tile.y) * tiles.x + tile.x;
 }
 
-@compute @workgroup_size(1)
+// Clusters a workgroup of `cs_cull` takes along each axis: 64 neighbours, a
+// whole wave of any GPU. One a group leaves the rest of its wave idle.
+const CULL_GROUP: u32 = 4u;
+
+@compute @workgroup_size(CULL_GROUP, CULL_GROUP, CULL_GROUP)
 fn cs_cull(@builtin(global_invocation_id) tile: vec3<u32>) {
+    if any(tile >= cluster_counts()) { return; }
     let cell_min = tile * vec3<u32>(8, 8, 4);
     let cell_max = min(cell_min + vec3<u32>(8, 8, 4), media_list.grid);
     var lo = vec3<f32>(1e30);
