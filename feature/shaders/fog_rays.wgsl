@@ -144,11 +144,7 @@ fn fog_met(ray: SceneRay, end: f32, any_will_do: bool) -> FogMeeting {
             box = local_media[row];
             m = box.medium;
             if !local_medium_active(box) { continue; }
-            part = ray_box(ray.origin, ray.dir, box.bounds_min.xyz, box.bounds_max.xyz, reach);
-            if box.grid != 0u && part.y > part.x {
-                let within = grid_span(box.grid - 1u, ray.origin, ray.dir, reach);
-                part = vec2<f32>(max(part.x, within.x), min(part.y, within.y));
-            }
+            part = local_span(box, ray.origin, ray.dir, reach);
         } else {
             m = global_media[row];
             if !world_medium_active(m) { continue; }
@@ -160,7 +156,7 @@ fn fog_met(ray: SceneRay, end: f32, any_will_do: bool) -> FogMeeting {
         var albedo = clamp(m.albedo, vec3<f32>(0.0), vec3<f32>(1.0));
         var glow = max(m.emission, vec3<f32>(0.0)) / extinction;
         if boxed && box.grid != 0u {
-            let at = grid_place(box.grid - 1u, ray.origin + ray.dir * t);
+            let at = grid_block(box.grid - 1u, grid_place(box.grid - 1u, ray.origin + ray.dir * t));
             let tiles = grid_tiles(box.grid - 1u, at);
             let held = tile_at(tiles.x, at);
             let stops = max(held.a, 1e-6);

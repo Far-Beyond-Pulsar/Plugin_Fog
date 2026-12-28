@@ -86,6 +86,20 @@ tier reduces lighting to one eighth as many samples, but does not reduce the
 or synchronous allocation. `light_samples=0` selects 16/24 samples for economical/
 high quality; explicit counts are clamped to 8–32. Light-path optical depth through soft-edged media needs this many samples: with 4 the quadrature error forms diagonal creases and stripes.
 
+## The shadow of the media given at points
+
+Each is drawn into the low part of the frame's sun transmittance (`src/shadow.rs`, `shaders/fog_shadow.wgsl`): the
+rectangle its box covers seen from the sun, 12.5 cm a texel out to 32 m from the camera and 1 m out to 256 m, and for
+each texel a walk through its points along the light, two points a step and at most 64 steps. It costs what the smoke
+covers there, whatever the picture's size, and nothing in a frame without any. The froxels count what the smoke
+around them takes by their own march, since light that scatters more than once needs that depth and not only what is
+left; they read the map where the light leaves the smoke. Against the same smoke without the map they differ by half a
+percent (`tests/smoke_shadow.rs`).
+
+Where two cubes of blocks meet, each has half of the medium in an edge a thousandth of a block wide (`grid_part`), and
+every reader asks for it the same way (`local_span`, `grid_density`): a ray along that plane meets the smoke once,
+whichever side rounding puts it.
+
 ## Rays that meet the fog
 
 `rays::tracer` is the fog's medium tracer on the frame's ray streams

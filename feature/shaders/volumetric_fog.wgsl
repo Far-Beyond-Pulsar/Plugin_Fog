@@ -508,20 +508,22 @@ fn global_optical_depth(config: FogUniforms, planet: vec4<f32>, p: vec3<f32>, di
     return tau;
 }
 
+/// Metres along the last way `local_media_depth` looked where it leaves the
+/// media given at points for good; 0: it meets none.
+var<private> live_left: f32;
+
 /// The local media's optical depth from `p` along `dir`, `steps` samples of
-/// each where it has no closed form.
+/// each where it has no closed form; with none, only `live_left`.
 fn local_media_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) -> f32 {
     var tau = 0.0;
+    live_left = 0.0;
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
         if !local_medium_active(v) { continue; }
-        var segment = ray_box(p, dir, v.bounds_min.xyz, v.bounds_max.xyz, distance);
-        if v.grid != 0u && segment.y > segment.x {
-            let within = grid_span(v.grid - 1u, p, dir, distance);
-            segment = vec2<f32>(max(segment.x, within.x), min(segment.y, within.y));
-        }
+        let segment = local_span(v, p, dir, distance);
         let length = segment.y - segment.x;
         if length <= 0.0 { continue; }
+        if v.grid != 0u { live_left = max(live_left, segment.y); }
         if v.edge_fade <= 0.0 && v.grid == 0u {
             tau += global_optical_depth(world_config(v.medium), v.medium.planet, p + dir * segment.x, dir, length, steps);
         } else {
@@ -597,16 +599,26 @@ fn froxel_world_pos(uv: vec2<f32>, slice_norm: f32) -> vec3<f32> {
 /// (`shaft_caster_visibility`: the shadow maps' in `shaft_maps.wgsl`, or a ray's
 /// in `shaft_rays.wgsl`), and for the sun the terrain's occlusion (shafts through canopies and past
 /// ridges of terrain the shadow maps do not hold) and the clouds' shadow.
+/// The smoke's is apart (`smoke_in_front`).
 fn shaft_visibility(light_idx: u32, p0: vec3<f32>) -> vec3<f32> {
     var lit = shaft_caster_visibility(light_idx, p0);
     if lights[light_idx].light_type == LIGHT_DIRECTIONAL {
         let from_camera = p0 - cameras[0].position_near.xyz;
+        let toward = normalize(-lights[light_idx].direction_outer.xyz);
         // A froxel's footprint: a tenth of its distance (fog's shafts are
         // soft; coarse levels are resident around the eye).
-        lit *= sun_occlusion_point(from_camera, 0.1 * length(from_camera))
-            * sun_transmittance_towards(normalize(-lights[light_idx].direction_outer.xyz), from_camera);
+        lit *= sun_occlusion_point(from_camera, 0.1 * length(from_camera));
+        if sun_transmittance_is_of(sun_transmittance_frame.high, toward) { lit *= sun_transmittance_high(from_camera); }
     }
     return lit;
+}
+
+/// What the media in the scene take from the sun on its way to `p`, but for
+/// those given at points around it: this pass marches them toward the light, so
+/// the frame's map is read where the light leaves them (`live_left`).
+fn smoke_in_front(p: vec3<f32>, to_sun: vec3<f32>) -> f32 {
+    if !sun_transmittance_is_of(sun_transmittance_frame.low, to_sun) { return 1.0; }
+    return sun_transmittance_low(p + to_sun * live_left - cameras[0].position_near.xyz);
 }
 
 /// What the atmosphere leaves of a directional light on its way to `p`, by
@@ -888,12 +900,15 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
     if all(vis <= vec3<f32>(0.0)) || atten <= 0.0 { return vec3<f32>(0); }
     // Single scattering: the plain phase, and no shadow of the medium on itself.
     var scatter: vec3<f32>;
+    let from_sun = light.light_type == LIGHT_DIRECTIONAL;
     if single {
         scatter = vec3<f32>(helio_hg_phase(cos_theta, g));
+        if from_sun { _ = local_media_depth(eval_pos, to_light, shadow_distance, 0u); }
     } else {
         scatter = scattered(medium_depth(eval_pos, to_light, shadow_distance), cos_theta, g,
-            light.light_type != LIGHT_DIRECTIONAL);
+            !from_sun);
     }
+    if from_sun { vis *= mix(1.0, smoke_in_front(eval_pos, to_light), shadow_strength); }
 
     let radiance = light.color_intensity.rgb * light.color_intensity.w * sun_air(light, p, to_light);
     return radiance * atten * scatter * vis
