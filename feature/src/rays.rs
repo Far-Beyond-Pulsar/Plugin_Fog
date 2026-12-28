@@ -630,10 +630,12 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         let medium = LiveMedium {
             edges: [[8.0, 0.0, 0.0], [0.0, 8.0, 0.0], [0.0, 0.0, 8.0]],
             side: 1,
+            offset: [0; 3],
             blocks: [MediumBlock {
                 at: [0; 3],
                 points: points.into(),
                 glow: Some(glow.into()),
+                flow: None,
             }]
             .into(),
         };

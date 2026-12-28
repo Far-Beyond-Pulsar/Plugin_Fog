@@ -14,6 +14,8 @@ use bytemuck::Zeroable;
 use glam::{DAffine3, DMat3, DQuat, DVec3, Mat3, Mat4, UVec3};
 use helio_fog_api::{LiveMedium, MediumBlock, MediumPoint};
 
+use crate::wisps::{self, Wisps};
+
 /// What of the scene's media is simulated, published by the host.
 pub const LIVE_MEDIA: helio_core::PayloadContract<Vec<PlacedMedium>> =
     helio_core::PayloadContract::new("helio.fog.live_media");
@@ -44,21 +46,25 @@ const POINT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
 /// `MediumGrid` (fog_medium.wgsl): from the frame's space to blocks of the
 /// grid, and the box of the blocks that are there. `high.w` is the most it
-/// stops a metre anywhere.
+/// stops a metre anywhere, `wisps` where the grid begins in the pattern of its
+/// wisps, in blocks, and how many metres long a block is.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct GpuGrid {
     rows: [[f32; 4]; 3],
     low: [f32; 4],
     high: [f32; 4],
+    wisps: [f32; 4],
 }
 
-/// What the shaders bind (`medium_grids`, `medium_tiles`, `medium_points`).
+/// What the shaders bind (`medium_grids`, `medium_tiles`, `medium_points`,
+/// and the froxels `medium_wisps`).
 #[derive(Clone, PartialEq)]
 pub(crate) struct GridViews {
     pub grids: wgpu::Buffer,
     pub tiles: wgpu::TextureView,
     pub points: wgpu::TextureView,
+    pub wisps: wgpu::TextureView,
 }
 
 struct Held {
@@ -76,6 +82,7 @@ struct State {
     table: wgpu::Texture,
     points: wgpu::Texture,
     views: GridViews,
+    wisps: Wisps,
     /// The tiles there are, by the address of the points in them.
     held: HashMap<usize, Held>,
     free: Vec<u16>,
@@ -144,15 +151,18 @@ impl State {
             device,
             "Fog Live Tiles",
             size,
-            wgpu::TextureFormat::Rg16Uint,
+            wgpu::TextureFormat::Rgba16Uint,
         );
         let (points, view) = points(device, 0);
+        let (_, wisps) = texture(device, "Fog No Wisps", [1; 3], POINT_FORMAT);
         Self {
             views: GridViews {
                 grids: grids.clone(),
                 tiles,
                 points: view,
+                wisps,
             },
+            wisps: Wisps::default(),
             grids,
             table,
             points,
@@ -258,9 +268,14 @@ impl State {
             return;
         }
         self.make_room(device, &media);
+        if media.iter().any(|placed| placed.medium.blocks.iter().any(|block| block.flow.is_some())) {
+            if let Some(view) = self.wisps.ready(device, queue) {
+                self.views.wisps = view;
+            }
+        }
         let mut grids = vec![GpuGrid::zeroed(); MOST_GRIDS];
         for placed in media {
-            let mut table = vec![[NONE; 2]; (SIDE * SIDE * SIDE) as usize];
+            let mut table = vec![[NONE; 4]; (SIDE * SIDE * SIDE) as usize];
             let (mut low, mut high, mut peak) = (UVec3::splat(SIDE), UVec3::ZERO, 0.0f32);
             for block in placed.medium.blocks.iter() {
                 let at = UVec3::from(block.at);
@@ -270,9 +285,13 @@ impl State {
                 let Some((points, most)) = self.tile(queue, &block.points) else {
                     continue;
                 };
-                let glow = block.glow.as_ref().and_then(|glow| self.tile(queue, glow));
+                let mut other = |points: &Option<_>| {
+                    let tile = points.as_ref().and_then(|points| self.tile(queue, points));
+                    tile.map_or(NONE, |(slot, _)| slot)
+                };
+                let (glow, flow) = (other(&block.glow), other(&block.flow));
                 let index = at.x + SIDE * (at.y + SIDE * at.z);
-                table[index as usize] = [points, glow.map_or(NONE, |(slot, _)| slot)];
+                table[index as usize] = [points, glow, flow, NONE];
                 (low, high, peak) = (low.min(at), high.max(at + 1), peak.max(most));
             }
             let index = placed.grid - 1;
@@ -288,6 +307,7 @@ impl State {
                 rows: [rows.x_axis, rows.y_axis, rows.z_axis].map(|row| row.to_array()),
                 low: low.as_vec3().extend(0.0).to_array(),
                 high: high.as_vec3().extend(peak).to_array(),
+                wisps: wisps::place(&placed.medium),
             };
         }
         queue.write_buffer(&self.grids, 0, bytemuck::cast_slice(&grids));
@@ -328,7 +348,7 @@ fn slices_of(medium: &LiveMedium) -> impl Iterator<Item = &Arc<[MediumPoint]>> {
     medium
         .blocks
         .iter()
-        .flat_map(|block| std::iter::once(&block.points).chain(&block.glow))
+        .flat_map(|block| std::iter::once(&block.points).chain(&block.glow).chain(&block.flow))
 }
 
 fn key(points: &Arc<[MediumPoint]>) -> usize {

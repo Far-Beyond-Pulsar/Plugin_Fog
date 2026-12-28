@@ -22,6 +22,9 @@ pub struct LiveMedium {
     pub edges: [[f32; 3]; 3],
     /// Blocks the cube is long.
     pub side: u32,
+    /// How many blocks the cube is from others of the same medium beside it,
+    /// along its axes: its wisps go on in theirs.
+    pub offset: [i32; 3],
     pub blocks: Arc<[MediumBlock]>,
 }
 
@@ -48,6 +51,11 @@ pub struct MediumBlock {
     pub points: Arc<[MediumPoint]>,
     /// The light it gives by itself a metre, where it does.
     pub glow: Option<Arc<[MediumPoint]>>,
+    /// How it moves, in metres a second along the cube's axes, and how torn
+    /// into wisps it is, 0 to 1. The wisps are finer than the points, go with
+    /// it, and take nothing from what there is of it nor add to it. Without
+    /// this it lies still and is as even as its points.
+    pub flow: Option<Arc<[MediumPoint]>>,
 }
 
 impl MediumBlock {
@@ -58,7 +66,8 @@ impl MediumBlock {
 }
 
 /// A colour, linear, and a fourth value: of [`MediumBlock::points`] the light
-/// scattered a metre and the extinction a metre, scattering included.
+/// scattered a metre and the extinction a metre, scattering included. Of
+/// [`MediumBlock::flow`] a way instead of a colour.
 #[repr(transparent)]
 #[derive(bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, Default, PartialEq)]
 pub struct MediumPoint(pub [f16; 4]);

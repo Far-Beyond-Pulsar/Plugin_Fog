@@ -113,6 +113,7 @@ mod tests {
         let medium = LiveMedium {
             edges: [[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [1.0, 0.0, 8.0]],
             side: 8,
+            offset: [0; 3],
             blocks: Arc::from([]),
         };
         let mut media = LiveMedia::default();

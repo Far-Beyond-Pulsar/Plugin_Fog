@@ -57,6 +57,8 @@ pub mod rays;
 #[cfg(feature = "gpu")]
 pub mod scene_rows;
 #[cfg(feature = "gpu")]
+pub mod wisps;
+#[cfg(feature = "gpu")]
 pub use feature::FogFeature;
 #[cfg(feature = "gpu")]
 pub use grids::{PlacedMedium, LIVE_MEDIA, MOST_GRIDS};
@@ -391,6 +393,8 @@ pub struct VolumetricFogPass {
     globals_buf: wgpu::Buffer,
     shadow_sampler: wgpu::Sampler,
     linear_sampler: wgpu::Sampler,
+    /// Of the wisps, whose pattern begins anew at its end.
+    wisp_sampler: wgpu::Sampler,
     active_media_buf: wgpu::Buffer,
     /// The frame's fog light count, read back while the list can exceed
     /// [`FOG_MAX_FROXEL_LIGHTS`].
@@ -692,6 +696,13 @@ impl VolumetricFogPass {
                 count: None,
             },
             tex3d(32),
+            tex3d(33), // their wisps
+            wgpu::BindGroupLayoutEntry {
+                binding: 34,
+                visibility: cv,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
                 visibility: cv,
@@ -886,6 +897,17 @@ impl VolumetricFogPass {
             ..Default::default()
         });
 
+        let wisp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Volumetric Fog Wisp Sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            ..Default::default()
+        });
+
         let grid = [FROXEL_W, FROXEL_H, FROXEL_D];
         let (s0, v0) = make_grid(device, "Fog Scatter 0", grid);
         let (s1, v1) = make_grid(device, "Fog Scatter 1", grid);
@@ -982,6 +1004,7 @@ impl VolumetricFogPass {
             globals_buf,
             shadow_sampler,
             linear_sampler,
+            wisp_sampler,
             scatter_view: [v0, v1],
             _scatter: [s0, s1],
             integrated_view,
@@ -1469,6 +1492,14 @@ impl RenderPass for VolumetricFogPass {
                 wgpu::BindGroupEntry {
                     binding: 32,
                     resource: wgpu::BindingResource::TextureView(&grids.points),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 33,
+                    resource: wgpu::BindingResource::TextureView(&grids.wisps),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 34,
+                    resource: wgpu::BindingResource::Sampler(&self.wisp_sampler),
                 },
             ]);
             if self.occluders.is_some() {

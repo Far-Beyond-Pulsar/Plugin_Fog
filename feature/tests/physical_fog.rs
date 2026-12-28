@@ -129,8 +129,8 @@ impl NoGrids {
                 .create_view(&Default::default())
         };
         Self {
-            grids: buffer(device, &[0; 80 * MOST_GRIDS], wgpu::BufferUsages::UNIFORM),
-            tiles: texture(wgpu::TextureFormat::Rg16Uint),
+            grids: buffer(device, &[0; 96 * MOST_GRIDS], wgpu::BufferUsages::UNIFORM),
+            tiles: texture(wgpu::TextureFormat::Rgba16Uint),
             points: texture(wgpu::TextureFormat::Rgba16Float),
             sampler: device.create_sampler(&Default::default()),
         }
@@ -141,6 +141,14 @@ impl NoGrids {
             (30, self.grids.as_entire_binding()),
             (31, wgpu::BindingResource::TextureView(&self.tiles)),
             (32, wgpu::BindingResource::TextureView(&self.points)),
+        ]
+        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+    }
+    /// What only a froxel's own medium reads.
+    fn wisps(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
+        [
+            (33, wgpu::BindingResource::TextureView(&self.points)),
+            (34, wgpu::BindingResource::Sampler(&self.sampler)),
         ]
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
     }
@@ -527,7 +535,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
                 (15, &l.buffer),
                 (20, &output),
             ],
-            &no_grids.entries(),
+            &[&no_grids.entries()[..], &no_grids.wisps()].concat(),
         );
         let mut encoder = device.create_command_encoder(&Default::default());
         encoder.clear_buffer(&fog, 0, None);
@@ -1497,14 +1505,17 @@ fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
             ..Default::default()
         },
     );
-    render_volume(poses, jitter, row, None)
+    render_volume(poses, jitter, row, None, None)
 }
 
+/// `apart`: seconds from each frame to the next, and each is drawn without what
+/// was before it.
 fn render_volume(
     poses: &[glam::Vec3],
     jitter: bool,
     row: helio_pass_volumetric_fog::LocalFogVolumeRow,
     live: Option<PlacedMedium>,
+    apart: Option<f32>,
 ) -> Vec<f32> {
     let live = live.map(|placed| Arc::new(vec![placed]));
     let (device, queue) = gpu();
@@ -1517,6 +1528,10 @@ fn render_volume(
         settings,
         VolumetricFogSettingsComponent {
             max_distance: 100.,
+            temporal_blend: match apart {
+                Some(_) => 1.0,
+                None => VolumetricFogSettingsComponent::default().temporal_blend,
+            },
             ..Default::default()
         },
     );
@@ -1562,6 +1577,7 @@ fn render_volume(
         output.clone(),
     )));
     graph.lock(1280, 720);
+    graph.set_delta_time(apart.unwrap_or(0.0));
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d {
@@ -1649,6 +1665,7 @@ fn even_block(at: [u32; 3], scattering: f32, extinction: f32, glow: [f32; 3]) ->
         at,
         points: points([scattering; 3], extinction),
         glow: Some(points(glow, 0.0)),
+        flow: None,
     }
 }
 
@@ -1667,7 +1684,7 @@ fn smoke_given_at_points_looks_like_a_box_of_it() {
     };
     let poses = [glam::Vec3::ZERO; 8];
     let boxed = LocalFogVolumeRow::new([-9., -9., -33.], [9., 9., -6.], medium(0.15, 0.6, glow));
-    let boxed = render_volume(&poses, false, boxed, None);
+    let boxed = render_volume(&poses, false, boxed, None, None);
     let blocks =
         [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[x, y]| even_block([x, y, 0], 0.09, 0.15, glow));
     let placed = PlacedMedium {
@@ -1677,13 +1694,14 @@ fn smoke_given_at_points_looks_like_a_box_of_it() {
         medium: LiveMedium {
             edges: [[9., 0., 0.], [0., 9., 0.], [0., 0., 27.]],
             side: 2,
+            offset: [0; 3],
             blocks: blocks.into(),
         },
     };
     let mut row =
         LocalFogVolumeRow::new([-9., -9., -60.], [9., 9., -6.], medium(1.0, 1.0, [0.0; 3]));
     row.grid = 7;
-    let given = render_volume(&poses, false, row, Some(placed));
+    let given = render_volume(&poses, false, row, Some(placed), None);
     let worst = given
         .iter()
         .zip(&boxed)
@@ -1951,4 +1969,72 @@ fn fog_under_an_even_light_looks_like_that_light() {
             "{transmittance} over 100 m of {extinction}"
         );
     }
+}
+
+/// Wisps tear a medium given at points apart and leave as much of it. In one
+/// that lies still they stay as they are; one that moves carries them along.
+#[test]
+fn wisps_tear_smoke_apart_and_leave_as_much_of_it() {
+    use helio_pass_volumetric_fog::{GlobalFogRow, LocalFogVolumeRow};
+    helio_pass_volumetric_fog::wisps::make();
+    let smoke = |frames: usize, speed: f32, torn: f32| {
+        let blocks = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[x, y]| {
+            let flow = MediumPoint::new([0.0, speed, 0.0], torn);
+            MediumBlock {
+                flow: Some(vec![flow; MediumBlock::POINTS].into()),
+                ..even_block([x, y, 1], 0.09, 0.15, [0.0; 3])
+            }
+        });
+        let placed = PlacedMedium {
+            grid: 1,
+            position: glam::DVec3::new(0., 0., -16.),
+            rotation: glam::DQuat::IDENTITY,
+            medium: LiveMedium {
+                edges: [[8., 0., 0.], [0., 8., 0.], [0., 0., 8.]],
+                side: 2,
+                offset: [3, 0, -1],
+                blocks: blocks.into(),
+            },
+        };
+        let medium = GlobalFogRow {
+            extinction: 1.0,
+            albedo: [1.0; 3],
+            ..Default::default()
+        };
+        let mut row = LocalFogVolumeRow::new([-8., -8., -24.], [8., 8., -8.], medium);
+        row.grid = 1;
+        let poses = vec![glam::Vec3::ZERO; frames];
+        render_volume(&poses, false, row, Some(placed), Some(0.4))
+    };
+    // What each froxel stops, along the four columns.
+    let depths = |fog: &[f32]| -> Vec<f32> {
+        let through = |c: usize, z: usize| -fog[(c * 256 + z) * 4 + 3].max(1.0e-6).ln();
+        (0..4)
+            .flat_map(|c| (1..128).map(move |z| through(c, z) - through(c, z - 1)))
+            .collect()
+    };
+    let apart = |a: &[f32], b: &[f32]| -> f32 {
+        let off: f32 = a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum();
+        off / b.iter().sum::<f32>()
+    };
+    let even = depths(&smoke(3, 0.0, 0.0));
+    let still = depths(&smoke(3, 0.0, 1.0));
+    let later = depths(&smoke(4, 0.0, 1.0));
+    let moved = depths(&smoke(3, 2.0, 1.0));
+    let all = |depths: &[f32]| depths.iter().sum::<f32>();
+    eprintln!(
+        "even {}, torn {}, moved {}; torn {} off even, {} off later, moved {}",
+        all(&even),
+        all(&still),
+        all(&moved),
+        apart(&still, &even),
+        apart(&later, &still),
+        apart(&moved, &still),
+    );
+    assert!(apart(&still, &even) > 0.15, "the wisps are seen");
+    // Four lines of 8 m meet some forty wisps, each as much more or less as
+    // there is of it.
+    assert!((all(&still) / all(&even) - 1.0).abs() < 0.35, "as much smoke");
+    assert!(apart(&later, &still) < 0.01, "still smoke stays as it is");
+    assert!(apart(&moved, &still) > 0.1, "moving smoke takes them along");
 }
