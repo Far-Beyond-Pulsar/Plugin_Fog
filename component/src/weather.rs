@@ -53,11 +53,6 @@ const DAMPEST: f32 = 0.98;
 /// 2017).
 const GROWS: f32 = -0.42;
 
-/// Rain of 1 mm an hour takes so much of the light in a metre, and more rain
-/// more, to this power: one sees 11.6 km (Atlas 1953).
-const RAIN: (f32, f32) = (0.25e-3, 0.63);
-/// Snow, as 1 mm of water an hour: 11 dB in a km (Warner and Gunn 1969).
-const SNOW: f32 = 2.5e-3;
 /// Metres up in which rain and snow get three times as thin: they come from
 /// low clouds.
 const FALLS_FROM: f32 = 2000.0;
@@ -109,8 +104,7 @@ fn grown(damp: f32) -> f32 {
 /// is how much of the light from straight above it takes, and of the others how
 /// much each takes in a metre where it is thickest.
 fn amounts(weather: &Weather) -> Vec4 {
-    let an_hour = |metres: f32| metres.max(0.0) * 1000.0 * 3600.0;
-    let falls = RAIN.0 * an_hour(weather.rain).powf(RAIN.1) + SNOW * an_hour(weather.snow);
+    let falls = weather.rain_takes() + weather.snow_takes();
     // What a kg of dust over a square metre takes.
     let each_kg = weather.dims / weather.dust.max(1.0e-12);
     let mixes = MIXES * weather.wind.length().max(1.0);

@@ -20,6 +20,9 @@ pub const WEATHER_ROUND: helio_core::PayloadContract<WeatherRound> =
 
 /// Points along each side of a map.
 pub const SIDE: usize = 64;
+/// The amount that comes down from the sky, which nothing has under a roof
+/// (`WEATHER_FALLS` in `shaders/fog_weather.wgsl`).
+const FALLS: usize = 1;
 /// Slices of the texture: the amounts at two times, and the ground.
 const SLICES: usize = 3;
 
@@ -94,6 +97,11 @@ impl WeatherRound {
         };
         let [earlier, later] = &self.amounts;
         self.takes * between(earlier).lerp(between(later), self.later)
+    }
+
+    /// Whether anything falls at `place`.
+    pub fn falls_at(&self, place: DVec3) -> bool {
+        self.takes_at(place)[FALLS] > 0.0
     }
 }
 

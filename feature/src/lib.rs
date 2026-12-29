@@ -75,6 +75,11 @@ pub use grids::{PlacedMedium, LIVE_MEDIA, MOST_GRIDS};
 pub use scene_rows::FogRowSources;
 
 #[cfg(feature = "gpu")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "gpu")]
+use std::sync::Arc;
+
+#[cfg(feature = "gpu")]
 use bytemuck::{Pod, Zeroable};
 #[cfg(feature = "gpu")]
 use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
@@ -87,7 +92,7 @@ use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET, SKY_TABLE, SKY_TABL
 #[cfg(feature = "gpu")]
 use helio_frame_api::lighting::sun_transmittance;
 #[cfg(feature = "gpu")]
-use helio_frame_api::{air_light, gbuffer, media, wind as frame_wind};
+use helio_frame_api::{air_light, gbuffer, media, shelter, wind as frame_wind};
 
 pub mod components;
 pub use components::*;
@@ -187,13 +192,15 @@ fn shared_source() -> String {
     // sun transmittance (`//!use sun_transmittance`) and sky
     // (`//!use frame_sky`, `//!use sky_table`), the lights' row
     // (`//!use light_list`), the frame's media grid mapping
-    // (`//!use frame_media`) and the light the air holds
-    // (`//!use frame_air_light`) ahead of it; the prelude is the module's to
+    // (`//!use frame_media`), the light the air holds
+    // (`//!use frame_air_light`) and what lies under a roof
+    // (`//!use frame_shelter`) ahead of it; the prelude is the module's to
     // resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         helio_frame_api::media::SNIPPET.source,
         helio_frame_api::air_light::SNIPPET.source,
+        helio_frame_api::shelter::SNIPPET.source,
         helio_light_api::SUN_OCCLUSION_SNIPPET.source,
         helio_frame_api::lighting::sun_transmittance::SNIPPET.source,
         SKY_SNIPPET.source,
@@ -330,6 +337,9 @@ pub(crate) struct FogPorts {
     sun_transmittance_frame: Port<Buffer>,
     sky_frame: Port<Buffer>,
     sky_table: Port<Buffer>,
+    /// What lies under a roof, where no rain is.
+    shelter: Port<Buffer>,
+    shelter_map: Port<Texture>,
     /// What smoke goes with.
     wind: Opt<Buffer>,
     /// The light the air holds; blank (nothing) without a publisher.
@@ -378,6 +388,8 @@ impl Ports for FogPorts {
                 .optional("sun_transmittance_frame", sun_transmittance::FRAME),
             sky_frame: io.optional("sky_frame", SKY_FRAME),
             sky_table: io.optional("sky_table", SKY_TABLE),
+            shelter: io.optional(shelter::FRAME.name, shelter::FRAME),
+            shelter_map: io.optional(shelter::MAP.name, shelter::MAP),
             wind: io.maybe(frame_wind::FRAME.name, frame_wind::FRAME),
             air_light: io.optional("air_light", air_light::VOLUME),
             occluders: helio_mesh_api::RayOccluderPorts::declare(io, scene),
@@ -412,6 +424,9 @@ pub struct VolumetricFogPass {
     grids: grids::Grids,
     /// The weather round the eye, the graph's.
     weather: weather::WeatherMaps,
+    /// Set in the frames in which rain or snow falls at the eye, for who makes
+    /// the frame's shelter.
+    falls: Arc<AtomicBool>,
     /// Draws them.
     march: march::LiveMarch,
     timing_query: Option<wgpu::QuerySet>,
@@ -469,6 +484,8 @@ pub struct VolumetricFogPass {
     inject_bg_key: Option<[wgpu::Buffer; 8]>,
     inject_shadow: Option<InjectViews>,
     inject_grids: Option<grids::GridViews>,
+    /// The shelter's frame and map; a new map is another texture.
+    inject_shelter: Option<(wgpu::Buffer, wgpu::TextureView)>,
     integrate_g0_bg: Option<wgpu::BindGroup>,
     integrate_bg: [Option<wgpu::BindGroup>; 2],
 
@@ -562,6 +579,12 @@ impl VolumetricFogPass {
     /// Reads the weather round the eye from `weather`, which the fog's rays do too.
     pub fn with_weather(mut self, weather: weather::WeatherMaps) -> Self {
         self.weather = weather;
+        self
+    }
+
+    /// Sets `falls` in the frames in which it rains or snows at the eye.
+    pub(crate) fn telling_what_falls(mut self, falls: Arc<AtomicBool>) -> Self {
+        self.falls = falls;
         self
     }
 
@@ -751,6 +774,17 @@ impl VolumetricFogPass {
             tex3d(32),
             uniform(37), // the weather round the eye
             tex3d(38),
+            uniform(41), // what lies under a roof
+            wgpu::BindGroupLayoutEntry {
+                binding: 42,
+                visibility: cv,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
             tex3d(35),     // the light at them, the previous frame's
             storage3d(36), // and this one's
             wgpu::BindGroupLayoutEntry {
@@ -1020,6 +1054,7 @@ impl VolumetricFogPass {
             media_reach: None,
             grids: grids::Grids::default(),
             weather: weather::WeatherMaps::default(),
+            falls: Arc::default(),
             march: march::LiveMarch::new(device, &shader),
             timing_query: None,
             classify_pipeline,
@@ -1055,6 +1090,7 @@ impl VolumetricFogPass {
             inject_bg_key: None,
             inject_shadow: None,
             inject_grids: None,
+            inject_shelter: None,
             integrate_g0_bg: None,
             integrate_bg: [None, None],
             frame: 0,
@@ -1175,6 +1211,11 @@ impl RenderPass for VolumetricFogPass {
         }
         self.quiet = !medium && !self.medium_last_frame;
         self.medium_last_frame = medium;
+        let weather = ctx.try_value(self.io.weather_round);
+        let eye = glam::Vec4::from(ctx.camera_data.position_near).truncate();
+        let eye = ctx.world_origin + eye.as_dvec3();
+        let falls = weather.as_deref().is_some_and(|told| told.falls_at(eye));
+        self.falls.store(falls && !self.quiet, Ordering::Relaxed);
         if self.quiet {
             self.history_valid = false;
             return Ok(());
@@ -1188,7 +1229,7 @@ impl RenderPass for VolumetricFogPass {
         self.weather.prepare(
             (ctx.device, ctx.queue),
             (ctx.frame_num, ctx.world_origin),
-            ctx.try_value(self.io.weather_round).as_deref(),
+            weather.as_deref(),
         );
         self.frame = ctx.frame_num as u32;
         self.time += ctx.delta_time.max(0.0);
@@ -1438,6 +1479,11 @@ impl RenderPass for VolumetricFogPass {
         if self.inject_grids.as_ref() != Some(&grids) {
             self.inject_bg = [None, None];
         }
+        let shelter = (ctx.buffer(self.io.shelter), ctx.view(self.io.shelter_map));
+        if self.inject_shelter.as_ref() != Some(&shelter) {
+            self.inject_bg = [None, None];
+            self.inject_shelter = Some(shelter.clone());
+        }
         if self.inject_bg[write_idx].is_none() {
             let mut entries = vec![
                 wgpu::BindGroupEntry {
@@ -1557,6 +1603,14 @@ impl RenderPass for VolumetricFogPass {
                 wgpu::BindGroupEntry {
                     binding: 38,
                     resource: wgpu::BindingResource::TextureView(&weather.points),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 41,
+                    resource: shelter.0.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 42,
+                    resource: wgpu::BindingResource::TextureView(&shelter.1),
                 },
                 wgpu::BindGroupEntry {
                     binding: 35,

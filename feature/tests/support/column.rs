@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use glam::{Mat4, Vec3, Vec4};
-use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports};
+use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
 use helio_core::{
     BufferHandle, BufferKey, GpuCameraUniforms, RenderPass, SceneBufferProjection, SceneInput,
     ScenePayloads,
 };
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_TABLE};
+use helio_frame_api::shelter::{self, ShelterFrame};
 use helio_light_api::{GpuLight, LIGHT_LIST};
 use helio_pass_volumetric_fog::weather::{WeatherRound, WEATHER_ROUND};
 use helio_pass_volumetric_fog::{
@@ -102,6 +103,45 @@ impl RenderPass for Sky {
     }
 }
 
+#[derive(Clone, Copy)]
+struct ShelterPorts {
+    frame: Port<Buffer>,
+    map: Port<Texture>,
+}
+
+impl Ports for ShelterPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            frame: io.publish(shelter::FRAME.name, shelter::FRAME),
+            map: io.publish(shelter::MAP.name, shelter::MAP),
+        }
+    }
+}
+
+/// Publishes where the roofs are.
+struct Shelter {
+    decls: Vec<PortDecl>,
+    io: ShelterPorts,
+    frame: wgpu::Buffer,
+    map: wgpu::TextureView,
+}
+
+impl RenderPass for Shelter {
+    fn name(&self) -> &'static str {
+        "Shelter"
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn publish(&self, ports: &mut helio_core::PassIo<'_>) {
+        ports.publish_buffer(self.io.frame, &self.frame);
+        ports.publish_view(self.io.map, &self.map);
+    }
+    fn execute(&mut self, _ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
+        Ok(())
+    }
+}
+
 /// The last slice's columns at the left edge, in the middle and at the right.
 const READ: &str = "
 @group(0) @binding(0) var fog: texture_3d<f32>;
@@ -122,6 +162,8 @@ pub struct Seen {
     /// The frame's words and its table's.
     pub sky: Option<(Vec<f32>, Vec<f32>)>,
     pub weather: Option<WeatherRound>,
+    /// Where the roofs are, and how high in each column.
+    pub shelter: Option<(ShelterFrame, Vec<f32>)>,
     /// How far the fog is marched, m.
     pub depth: f32,
 }
@@ -195,6 +237,35 @@ pub fn columns((device, queue): &(Arc<wgpu::Device>, Arc<wgpu::Queue>), seen: Se
             init(bytemuck::cast_slice(&frame), usage),
             init(bytemuck::cast_slice(&table), usage),
         ])));
+    }
+    if let Some((frame, heights)) = seen.shelter {
+        let map = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("fog column shelter"),
+                size: wgpu::Extent3d {
+                    width: shelter::SIDE,
+                    height: shelter::SIDE,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: shelter::FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            bytemuck::cast_slice(&heights),
+        );
+        let (decls, io) = ShelterPorts::declared(Vec::new());
+        graph.add_pass(Box::new(Shelter {
+            decls,
+            io,
+            frame: init(bytemuck::bytes_of(&frame), wgpu::BufferUsages::UNIFORM),
+            map: map.create_view(&Default::default()),
+        }));
     }
     graph.add_pass(Box::new(VolumetricFogPass::new(device)));
     let module = helio_core::shader::module(device, "read fog", READ);

@@ -31,6 +31,8 @@ struct WeatherHere {
 const GROUND_EDGE: f32 = 0.06;
 // Slices of `weather_points`: the amounts at two times, then the ground.
 const WEATHER_SLICES: f32 = 3.0;
+// The amount that comes down from the sky (`FALLS` in Rust).
+const WEATHER_FALLS: u32 = 1u;
 
 fn weather_here(p: vec3<f32>) -> WeatherHere {
     var here: WeatherHere;

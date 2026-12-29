@@ -4,12 +4,13 @@
 //! at points ([`crate::LIVE_MEDIA`]) are a layer of their own, and cast a shadow
 //! ([`crate::shadow`]).
 
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::lighting::sun_transmittance::{self, LOW_MEDIA_ORDER};
 use helio_frame_api::rays::stream::RegisterRayTracer;
-use helio_frame_api::{air_light, media, wind, FrameNode, Slot};
+use helio_frame_api::{air_light, media, shelter, wind, FrameNode, Slot};
 
 use crate::grids::Grids;
 use crate::shadow::{FogShadowPass, FogShadowPorts};
@@ -67,6 +68,9 @@ impl Feature for FogFeature {
                     // Adds whatever fills the air's light, before the pass reads it.
                     air_light::request(build, ROWS)?;
                     wind::request(build)?;
+                    // What keeps the haze of rain out is asked only while it rains.
+                    let falls = Arc::new(AtomicBool::new(false));
+                    shelter::request_while(build, falls.clone())?;
                     let settings = build
                         .env
                         .setting::<FogSettings>()
@@ -81,7 +85,8 @@ impl Feature for FogFeature {
                         .with_settings(build.env.device, &settings)
                         .with_clock(build.env.shared(crate::rays::FogClock::default).clone())
                         .with_grids(build.env.shared(Grids::default).clone())
-                        .with_weather(build.env.shared(WeatherMaps::default).clone());
+                        .with_weather(build.env.shared(WeatherMaps::default).clone())
+                        .telling_what_falls(falls);
                     if !helio_light_api::shadows_traced(build.env) {
                         // Untraced, the froxels read the maps out to the fog's distance, against
                         // the sky too. A view row may ask for another distance, which only the
