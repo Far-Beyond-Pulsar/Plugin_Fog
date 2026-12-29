@@ -4,6 +4,7 @@ mod read_fog;
 use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports, Texture};
 use helio_core::{CommandRecorder, GpuCameraUniforms, SceneBufferProjection, SceneInput};
 use helio_fog_api::{LiveMedium, MediumBlock, MediumPoint};
+use helio_frame_api::shelter;
 use helio_pass_volumetric_fog::host_rows::{
     GlobalFogComponent, LocalFogVolumeComponent, VolumetricFogSettingsComponent,
 };
@@ -117,24 +118,27 @@ fn run(cmds: &mut CommandRecorder<'_>, pipeline: &wgpu::ComputePipeline, bg: &wg
     pass.set_bind_group(0, bg, &[]);
     pass.dispatch_workgroups(1, 1, 1);
 }
-/// The bindings of the media given at points and of the weather, with none there.
+/// The bindings of the media given at points, of the weather and of what lies
+/// under a roof, with none there.
 struct NoGrids {
     grids: wgpu::Buffer,
     tiles: wgpu::TextureView,
     points: wgpu::TextureView,
     sampler: wgpu::Sampler,
     weather: wgpu::Buffer,
+    shelter: wgpu::Buffer,
+    shelter_map: wgpu::TextureView,
 }
 impl NoGrids {
     fn new(device: &wgpu::Device) -> Self {
-        let texture = |format| {
+        let texture = |dimension, format| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: None,
                     size: wgpu::Extent3d::default(),
                     mip_level_count: 1,
                     sample_count: 1,
-                    dimension: wgpu::TextureDimension::D3,
+                    dimension,
                     format,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
@@ -142,16 +146,23 @@ impl NoGrids {
                 })
                 .create_view(&Default::default())
         };
+        let volume = |format| texture(wgpu::TextureDimension::D3, format);
         Self {
             grids: buffer(device, &[0; 96 * MOST_GRIDS], wgpu::BufferUsages::UNIFORM),
-            tiles: texture(wgpu::TextureFormat::Rgba16Uint),
-            points: texture(wgpu::TextureFormat::Rgba16Float),
+            tiles: volume(wgpu::TextureFormat::Rgba16Uint),
+            points: volume(wgpu::TextureFormat::Rgba16Float),
             sampler: device.create_sampler(&Default::default()),
             // `WeatherFrame`.
             weather: buffer(device, &[0; 112], wgpu::BufferUsages::UNIFORM),
+            shelter: buffer(
+                device,
+                &[0; std::mem::size_of::<shelter::ShelterFrame>()],
+                wgpu::BufferUsages::UNIFORM,
+            ),
+            shelter_map: texture(wgpu::TextureDimension::D2, shelter::FORMAT),
         }
     }
-    fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 6] {
+    fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 8] {
         [
             (8, wgpu::BindingResource::Sampler(&self.sampler)),
             (30, self.grids.as_entire_binding()),
@@ -159,6 +170,8 @@ impl NoGrids {
             (32, wgpu::BindingResource::TextureView(&self.points)),
             (37, self.weather.as_entire_binding()),
             (38, wgpu::BindingResource::TextureView(&self.points)),
+            (41, self.shelter.as_entire_binding()),
+            (42, wgpu::BindingResource::TextureView(&self.shelter_map)),
         ]
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
     }
