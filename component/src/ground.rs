@@ -34,7 +34,7 @@ pub fn haze_for_air(
         // thinning over a few hundred metres.
         "Earthlike" => (6.0e-4, 4.0e-3, 0.6, [1.0; 3]),
         // Fine butterscotch dust lofted high in thin air.
-        "Thin" => (4.0e-4, 1.2e-3, 0.65, [0.95, 0.78, 0.6]),
+        "Thin" => (4.0e-4, 1.2e-3, 0.65, crate::component::DUST_COLOR),
         // A deep orange smog hugging the ground.
         "Dense" => (4.0e-3, 8.0e-4, 0.5, [0.9, 0.65, 0.35]),
         other => return Err(format!("unknown air {other:?}")),
@@ -42,7 +42,6 @@ pub fn haze_for_air(
     let extinction = extinction * density.max(0.0) * haze.max(0.0);
     Ok(Some(GlobalFogComponent {
         enabled: extinction > 0.0,
-        sky_lit_from: fog.sky_lit_from,
         medium: MediumProps {
             mode: FogMode::HeightBased,
             extinction,
@@ -53,6 +52,7 @@ pub fn haze_for_air(
             height: 0.0,
             ..fog.medium.clone()
         },
+        ..fog.clone()
     }))
 }
 

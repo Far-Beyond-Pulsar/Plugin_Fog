@@ -2,121 +2,23 @@
 //! white sun takes the colour the air leaves of it, as the ground does; without
 //! an atmosphere it keeps the sun's own. And from a distance the medium names
 //! (`GlobalFogRow::sky_lit_from`) the sky alone lights it.
-//! The production pass in a graph of its own; without a GPU adapter the test
-//! returns at once.
+//! Without a GPU adapter the tests return at once.
 
 use std::sync::Arc;
 
-use glam::{Mat4, Vec3};
-#[path = "support/read_fog.rs"]
-mod read_fog;
-use helio_core::graph::ports::{Buffer, Io, Port, PortDecl, Ports};
-use helio_core::{
-    BufferHandle, BufferKey, GpuCameraUniforms, RenderPass, SceneBufferProjection, SceneInput,
-};
-use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_TABLE, SKY_TABLE_BYTES};
-use helio_light_api::{GpuLight, LightType, LIGHT_LIST};
-use helio_pass_volumetric_fog::{
-    GlobalFogRow, VolumetricFogPass, VolumetricFogSettingsRow, GLOBAL_FOG_MEDIA,
-    VOLUMETRIC_FOG_SETTINGS,
-};
-use read_fog::ReadFog;
-use wgpu::util::DeviceExt;
+use glam::Vec3;
+use helio_frame_api::lighting::sky::SKY_TABLE_BYTES;
+use helio_light_api::{GpuLight, LightType};
+use helio_pass_volumetric_fog::GlobalFogRow;
 
 #[path = "support/air.rs"]
 mod air;
+#[path = "support/column.rs"]
+mod column;
+use column::{gpu, Seen};
 
 /// The sun's height: its cosine from straight up.
 const COS_ZENITH: f32 = 0.5857;
-
-struct Frame {
-    device: Arc<wgpu::Device>,
-    queue: Arc<wgpu::Queue>,
-    camera: wgpu::Buffer,
-    data: GpuCameraUniforms,
-    projection: SceneBufferProjection,
-}
-
-impl SceneInput for Frame {
-    fn world_origin(&self) -> glam::DVec3 {
-        glam::DVec3::ZERO
-    }
-    fn device(&self) -> &Arc<wgpu::Device> {
-        &self.device
-    }
-    fn queue(&self) -> &Arc<wgpu::Queue> {
-        &self.queue
-    }
-    fn camera(&self) -> &wgpu::Buffer {
-        &self.camera
-    }
-    fn camera_data(&self) -> &GpuCameraUniforms {
-        &self.data
-    }
-    fn camera_generation(&self) -> u64 {
-        0
-    }
-    fn frame_count(&self) -> u64 {
-        1
-    }
-    fn scene_buffers(&self) -> &SceneBufferProjection {
-        &self.projection
-    }
-}
-
-#[derive(Clone, Copy)]
-struct SkyPorts {
-    frame: Port<Buffer>,
-    table: Port<Buffer>,
-}
-
-impl Ports for SkyPorts {
-    fn declare(io: &mut Io) -> Self {
-        Self {
-            frame: io.publish("sky_frame", SKY_FRAME),
-            table: io.publish("sky_table", SKY_TABLE),
-        }
-    }
-}
-
-/// Publishes the frame's sky and its table, as the atmosphere does.
-struct Sky {
-    decls: Vec<PortDecl>,
-    io: SkyPorts,
-    buffers: [wgpu::Buffer; 2],
-}
-
-impl Sky {
-    fn new(buffers: [wgpu::Buffer; 2]) -> Self {
-        let (decls, io) = SkyPorts::declared(Vec::new());
-        Self { decls, io, buffers }
-    }
-}
-
-impl RenderPass for Sky {
-    fn name(&self) -> &'static str {
-        "Sky"
-    }
-    fn ports(&self) -> &[PortDecl] {
-        &self.decls
-    }
-    fn publish(&self, ports: &mut helio_core::PassIo<'_>) {
-        ports.publish_buffer(self.io.frame, &self.buffers[0]);
-        ports.publish_buffer(self.io.table, &self.buffers[1]);
-    }
-    fn execute(&mut self, _ctx: &mut helio_core::PassContext) -> helio_core::Result<()> {
-        Ok(())
-    }
-}
-
-const READ: &str = "
-@group(0) @binding(0) var fog: texture_3d<f32>;
-@group(0) @binding(1) var<storage, read_write> result: vec4<f32>;
-@compute @workgroup_size(1) fn main() {
-    let size = textureDimensions(fog);
-    result = textureLoad(fog, vec3<i32>(vec2<i32>(size.xy / 2u), i32(size.z) - 1), 0);
-}
-";
 
 /// The fog's extinction (1/m) and how far it is marched (m).
 const EXTINCTION: f32 = 0.05;
@@ -142,133 +44,19 @@ fn grey() -> GlobalFogRow {
 /// The light a column of `medium` under `sun` and `sky` (the frame's words and
 /// its table's), if any, sends the camera.
 fn column_of(
-    (device, queue): &(Arc<wgpu::Device>, Arc<wgpu::Queue>),
+    gpu: &(Arc<wgpu::Device>, Arc<wgpu::Queue>),
     sun: GpuLight,
     medium: GlobalFogRow,
     sky: Option<(Vec<f32>, Vec<f32>)>,
 ) -> Vec3 {
-    let init = |contents: &[u8], usage| {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("fog column"),
-            contents,
-            usage,
-        })
+    let seen = Seen {
+        sun,
+        medium,
+        sky,
+        weather: None,
+        depth: DEPTH,
     };
-    // COPY_SRC: the graph reads back which rows are live.
-    let rows =
-        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
-    let projection = helio_core::depth::perspective(1.0, 16.0 / 9.0, 0.1);
-    let data = GpuCameraUniforms::new(
-        Mat4::IDENTITY,
-        projection,
-        Vec3::ZERO,
-        0.1,
-        100.0,
-        0,
-        [0.0; 2],
-        projection,
-    );
-    let settings = VolumetricFogSettingsRow {
-        max_distance: DEPTH,
-        ..Default::default()
-    };
-    let handles = [
-        (
-            LIGHT_LIST,
-            size_of::<GpuLight>(),
-            init(bytemuck::bytes_of(&sun), rows),
-        ),
-        (
-            GLOBAL_FOG_MEDIA.name(),
-            size_of::<GlobalFogRow>(),
-            init(bytemuck::bytes_of(&medium), rows),
-        ),
-        (
-            VOLUMETRIC_FOG_SETTINGS.name(),
-            size_of::<VolumetricFogSettingsRow>(),
-            init(bytemuck::bytes_of(&settings), rows),
-        ),
-    ]
-    .map(|(name, row_bytes, buffer)| {
-        let handle = BufferHandle {
-            buffer,
-            epoch: 0,
-            row_bytes: row_bytes as u64,
-            content_generation: 0,
-        };
-        (BufferKey::of(name), handle)
-    });
-    let output = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: 16,
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_SRC
-            | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut graph = helio_core::RenderGraph::new_with_external_device(device, queue);
-    if let Some((frame, table)) = sky {
-        let usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE;
-        graph.add_pass(Box::new(Sky::new([
-            init(bytemuck::cast_slice(&frame), usage),
-            init(bytemuck::cast_slice(&table), usage),
-        ])));
-    }
-    graph.add_pass(Box::new(VolumetricFogPass::new(device)));
-    let module = helio_core::shader::module(device, "read fog", READ);
-    graph.add_pass(Box::new(ReadFog::new(
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: None,
-            layout: None,
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        }),
-        output.clone(),
-    )));
-    graph.lock(160, 90);
-    let target = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: wgpu::Extent3d {
-                width: 160,
-                height: 90,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba16Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        })
-        .create_view(&Default::default());
-    let frame = Frame {
-        device: device.clone(),
-        queue: queue.clone(),
-        camera: init(bytemuck::cast_slice(&[data; 2]), rows),
-        data,
-        projection: SceneBufferProjection::from_handles(handles),
-    };
-    graph.execute(&frame, &target, &target).unwrap();
-
-    let read = device.create_buffer(&wgpu::BufferDescriptor {
-        label: None,
-        size: 16,
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(&output, 0, &read, 0, 16);
-    queue.submit([encoder.finish()]);
-    read.slice(..)
-        .map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-    let bytes = read.slice(..).get_mapped_range().unwrap().to_vec();
-    let v: &[f32] = bytemuck::cast_slice(&bytes);
-    Vec3::new(v[0], v[1], v[2])
+    column::columns(gpu, seen)[1].truncate()
 }
 
 /// A white sun at [`COS_ZENITH`], whose shafts the fog shows; bright, as the
@@ -287,20 +75,6 @@ fn sun() -> GpuLight {
         god_rays_decay: 1.0,
         ..Default::default()
     }
-}
-
-fn gpu() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
-    let instance = wgpu::Instance::new(helio_core::wgpu_instance_descriptor().with_env());
-    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
-        eprintln!("no GPU adapter; skipping");
-        return None;
-    };
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: adapter.limits(),
-        ..Default::default()
-    }))
-    .expect("a device with the adapter's own limits");
-    Some((Arc::new(device), Arc::new(queue)))
 }
 
 #[test]

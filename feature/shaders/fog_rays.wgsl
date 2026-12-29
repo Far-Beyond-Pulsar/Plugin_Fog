@@ -33,6 +33,9 @@ const LISTED: u32 = 64u;
 @group(0) @binding(11) var medium_tiles: texture_3d<u32>;
 @group(0) @binding(12) var medium_points: texture_3d<f32>;
 @group(0) @binding(13) var linear_samp: sampler;
+// The weather round the eye (fog_weather.wgsl).
+@group(0) @binding(14) var<uniform> weather_frame: WeatherFrame;
+@group(0) @binding(15) var weather_points: texture_3d<f32>;
 
 // Media rows are indexed by entity, mostly holes: one group lists the live
 // ones ahead of the rays.
@@ -109,7 +112,15 @@ fn fog_walk(ray: SceneRay, m: WorldMedium, from_t: f32, to_t: f32, seed: u32, bo
         t = next;
         let q = ray.origin + ray.dir * t;
         var density: f32;
-        if boxed { density = local_density(q, box); } else { density = density_at(q, config, m.planet); }
+        if boxed {
+            density = local_density(q, box);
+        } else if m.map == 0u {
+            density = density_at(q, config, m.planet);
+        } else {
+            // Its row has the most that it is anywhere, and the highest that it
+            // begins: what bounds the walk.
+            density = density_at(q, world_config(medium_here(m, weather_here(q))), m.planet);
+        }
         if medium_unit(seed, 2u * i + 1u) * most < density { return t; }
     }
     return -1.0;

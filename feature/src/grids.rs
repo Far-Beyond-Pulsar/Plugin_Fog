@@ -99,7 +99,7 @@ struct State {
 #[derive(Clone, Default)]
 pub struct Grids(Arc<Mutex<Option<State>>>);
 
-fn texture(
+pub(crate) fn texture(
     device: &wgpu::Device,
     label: &str,
     size: [u32; 3],
@@ -320,7 +320,13 @@ impl State {
     }
 }
 
-fn write(queue: &wgpu::Queue, texture: &wgpu::Texture, at: [u32; 3], size: [u32; 3], bytes: &[u8]) {
+pub(crate) fn write(
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    at: [u32; 3],
+    size: [u32; 3],
+    bytes: &[u8],
+) {
     let texel = texture
         .format()
         .block_copy_size(None)

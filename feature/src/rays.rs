@@ -14,6 +14,7 @@ use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as H
 use helio_frame_api::rays::stream::{self, RayClass, Stream, StreamPorts, Tracer, TracerId};
 
 use crate::grids::{GridViews, Grids, PlacedMedium, LIVE_MEDIA};
+use crate::weather::{WeatherMaps, WeatherRound, WeatherViews, WEATHER_ROUND};
 use crate::{FogGlobals, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
 
 /// Seconds of animation of the fog drawn (`VolumetricFogPass`), for the
@@ -42,7 +43,9 @@ pub fn tracer() -> Tracer {
         trace: Arc::new(|build, stream, id| {
             let clock = build.env.shared(FogClock::default).clone();
             let grids = build.env.shared(Grids::default).clone();
-            let pass = FogRaysPass::new(build.env.device, stream, id, clock, grids);
+            let weather = build.env.shared(WeatherMaps::default).clone();
+            let media = (grids, weather);
+            let pass = FogRaysPass::new(build.env.device, stream, id, clock, media);
             build.graph.add_pass(Box::new(pass));
             Ok(())
         }),
@@ -56,8 +59,9 @@ pub fn tracer() -> Tracer {
 /// The tracer's shader: the medium's functions ahead of the walk.
 fn shader_source() -> String {
     format!(
-        "{}\n{}",
+        "{}\n{}\n{}",
         include_str!("../shaders/fog_medium.wgsl"),
+        include_str!("../shaders/fog_weather.wgsl"),
         include_str!("../shaders/fog_rays.wgsl"),
     )
 }
@@ -71,6 +75,8 @@ struct FogRaysPass {
     /// What of the local media is given at points.
     live_media: Opt<Value<Vec<PlacedMedium>>>,
     grids: Grids,
+    weather_round: Opt<Value<WeatherRound>>,
+    weather: WeatherMaps,
     sampler: wgpu::Sampler,
     list: DeferredCompute,
     trace: DeferredCompute,
@@ -89,7 +95,7 @@ impl FogRaysPass {
         stream: &Stream,
         id: TracerId,
         clock: FogClock,
-        grids: Grids,
+        (grids, weather): (Grids, WeatherMaps),
     ) -> Self {
         use wgpu::util::DeviceExt;
         let module = helio_core::shader::module_with(
@@ -131,6 +137,8 @@ impl FogRaysPass {
             media: [io.scene(GLOBAL_FOG_MEDIA), io.scene(LOCAL_FOG_MEDIA)],
             live_media: io.payload(LIVE_MEDIA),
             grids,
+            weather_round: io.payload(WEATHER_ROUND),
+            weather,
             sampler: device.create_sampler(&point_sampler()),
             decls: io.into_ports(),
             list: pipeline("list_rows"),
@@ -166,16 +174,19 @@ pub(crate) fn point_sampler() -> wgpu::SamplerDescriptor<'static> {
     }
 }
 
-/// The media given at points, as the shader binds them.
+/// The media given at points and the weather, as the shader binds them.
 fn point_entries<'a>(
     grids: &'a GridViews,
+    weather: &'a WeatherViews,
     sampler: &'a wgpu::Sampler,
-) -> [wgpu::BindGroupEntry<'a>; 4] {
+) -> [wgpu::BindGroupEntry<'a>; 6] {
     [
         (10, grids.grids.as_entire_binding()),
         (11, wgpu::BindingResource::TextureView(&grids.tiles)),
         (12, wgpu::BindingResource::TextureView(&grids.points)),
         (13, wgpu::BindingResource::Sampler(sampler)),
+        (14, weather.frame.as_entire_binding()),
+        (15, wgpu::BindingResource::TextureView(&weather.points)),
     ]
     .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
 }
@@ -197,6 +208,11 @@ impl RenderPass for FogRaysPass {
             (ctx.frame_num, ctx.world_origin),
             live.as_deref().map_or(&[], |live| &live[..]),
         );
+        self.weather.prepare(
+            (ctx.device, ctx.queue),
+            (ctx.frame_num, ctx.world_origin),
+            ctx.try_value(self.weather_round).as_deref(),
+        );
         let globals = FogGlobals::of_medium(ctx.world_origin, self.clock.seconds());
         ctx.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
         ctx.write_buffer(&self.listed, 0, &[0; 16]);
@@ -214,6 +230,7 @@ impl RenderPass for FogRaysPass {
         // An occlusion stream has none.
         let surfaces = self.stream.surfaces.map(|rows| ctx.buffer(rows));
         let grids = self.grids.views(ctx.device);
+        let weather = self.weather.views(ctx.device);
         let entry = |binding, buffer: &'_ wgpu::Buffer| (binding, buffer.clone());
         let media = [entry(5, &global), entry(6, &local), entry(7, &self.listed)];
         let mut traced = vec![
@@ -225,7 +242,7 @@ impl RenderPass for FogRaysPass {
         ];
         traced.extend(surfaces.as_ref().map(|surfaces| entry(3, surfaces)));
         traced.extend(media.iter().cloned());
-        let points = point_entries(&grids, &self.sampler);
+        let points = point_entries(&grids, &weather, &self.sampler);
         let group = |pipeline: &wgpu::ComputePipeline,
                      buffers: &[(u32, wgpu::Buffer)],
                      points: &[wgpu::BindGroupEntry<'_>]| {
@@ -279,7 +296,8 @@ fn density_sum(p: vec3<f32>) -> f32 {
     var sum = 0.0;
     for (var i = 0u; i < arrayLength(&global_media); i++) {
         let m = global_media[i];
-        if world_medium_active(m) { sum += density_at(p, world_config(m), m.planet); }
+        if !world_medium_active(m) { continue; }
+        sum += density_at(p, world_config(medium_here(m, weather_here(p))), m.planet);
     }
     for (var i = 0u; i < arrayLength(&local_media); i++) {
         let v = local_media[i];
@@ -312,6 +330,21 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     /// The tracer over `RAYS` rays along `dir` from `origin`, each a hair
     /// off, on the production shader.
     fn trace(
+        globals: &[GlobalFogRow],
+        locals: &[LocalFogVolumeRow],
+        live: &[crate::PlacedMedium],
+        origin: [f32; 3],
+        dir: [f32; 3],
+        reach: f32,
+        nearest: bool,
+    ) -> Met {
+        trace_in(None, globals, locals, live, origin, dir, reach, nearest)
+    }
+
+    /// [`trace`], in this weather.
+    #[allow(clippy::too_many_arguments)] // A test's scene, a row of them.
+    fn trace_in(
+        weather: Option<&WeatherRound>,
         globals: &[GlobalFogRow],
         locals: &[LocalFogVolumeRow],
         live: &[crate::PlacedMedium],
@@ -386,6 +419,9 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         let grids = Grids::default();
         grids.prepare((&device, &queue), (0, glam::DVec3::ZERO), live);
         let views = grids.views(&device);
+        let maps = WeatherMaps::default();
+        maps.prepare((&device, &queue), (0, glam::DVec3::ZERO), weather);
+        let maps = maps.views(&device);
         let sampler = device.create_sampler(&point_sampler());
         let mut encoder = device.create_command_encoder(&Default::default());
         let trace: (&str, &[u32]) = if nearest {
@@ -415,7 +451,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
                 })
                 .collect();
             if entry != "list_rows" {
-                entries.extend(point_entries(&views, &sampler));
+                entries.extend(point_entries(&views, &maps, &sampler));
             }
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -464,6 +500,64 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
             height_falloff,
             ..Default::default()
         }
+    }
+
+    /// A storm that begins 1 km ahead and is all there 1 km further on, and mist
+    /// in a valley that is 60 m under the hills.
+    #[test]
+    fn rays_get_through_the_weather_as_light_does() {
+        use crate::weather::{MapPlace, SIDE};
+        use glam::{DVec3, Vec4};
+        let place = |metres: f64| MapPlace {
+            anchor: DVec3::ZERO,
+            at: [31.5; 2],
+            ways: [DVec3::X / metres, DVec3::Z / metres],
+        };
+        let points = |of: &dyn Fn(f32) -> Vec4, metres: f32| -> crate::weather::Points {
+            let row = (0..SIDE).map(|i| of((i as f32 - 31.5) * metres));
+            let row: Vec<Vec4> = row.collect();
+            (0..SIDE * SIDE).map(|i| row[i % SIDE]).collect()
+        };
+        let storm = |x: f32| Vec4::new(((x - 1000.0) / 1000.0).clamp(0.0, 1.0), 0.0, 0.0, 1.0);
+        let valley = |x: f32| Vec4::new(0.0, if x > 500.0 { -60.0 } else { 0.0 }, 0.0, 0.0);
+        let weather = WeatherRound {
+            amounts_at: place(1000.0 / 2.0),
+            // Half of it is gone at the second time, and that is half way off.
+            amounts: [points(&storm, 500.0), points(&|x| 0.5 * storm(x), 500.0)],
+            later: 0.5,
+            takes: Vec4::new(2.0e-3, 0.0, 0.0, 1.0e-2),
+            ground_at: place(125.0),
+            ground: points(&valley, 125.0),
+            over: 0.0,
+            beyond: [0.0; 2],
+            reach: 16_000.0,
+        };
+        let row = |map, height_falloff| GlobalFogRow {
+            map,
+            // The most of it that there is.
+            extinction: 1.0e-2,
+            ..fog(fog_mode::HEIGHT, 0.0, height_falloff)
+        };
+        let ahead = [1.0, 0.0, 0.0];
+        let see = |rows: &[GlobalFogRow], from: [f32; 3], reach| {
+            let met = trace_in(Some(&weather), rows, &[], &[], from, ahead, reach, true);
+            let off = (met.through - met.expected).abs();
+            assert!(off < 0.01, "{} {}", met.through, met.expected);
+            met.expected
+        };
+        // Clear until it begins, then 1.5 in a km and half of that in the first.
+        assert!(see(&[row(1, 0.0)], [0.0; 3], 700.0) > 0.999);
+        let through = see(&[row(1, 0.0)], [0.0; 3], 2500.0);
+        assert!((through - (-1.5f32).exp()).abs() < 0.01, "{through}");
+        // 0.75 of 10 in a km over the hills, and thinner over the valley.
+        let over_hills = see(&[row(4, 0.025)], [-400.0, 0.0, 0.0], 300.0);
+        assert!((over_hills - (-2.25f32).exp()).abs() < 0.01);
+        let over_valley = see(&[row(4, 0.025)], [700.0, 0.0, 0.0], 300.0);
+        let thin = (-2.25 * (-1.5f32).exp()).exp();
+        assert!((over_valley - thin).abs() < 0.01, "{over_valley} {thin}");
+        // Without weather there is none of it.
+        let none = trace(&[row(1, 0.0)], &[], &[], [0.0; 3], ahead, 2500.0, true);
+        assert_eq!(none.through, 1.0);
     }
 
     /// Rays through every kind of fog get through as often as its density

@@ -36,9 +36,16 @@ pub struct GlobalFogRow {
     /// Metres from the camera beyond which the sky alone lights the medium, no
     /// sun, lamp or shadow; 0: its lights at any distance.
     pub sky_lit_from: f32,
-    pub _pad: f32,
+    /// Not 0: the values change by themselves, a bit at a time (the weather's),
+    /// so the pass blends the change in, and this says which medium it is.
+    /// 0: a change is an edit, and shows at once.
+    pub drifts: u32,
     pub albedo: [f32; 3],
-    pub _pad_albedo: f32,
+    /// Not 0: the medium is as thick at each point as the weather round the eye
+    /// says (`weather::WEATHER_ROUND`), 1 more than which of its amounts it is.
+    /// `extinction` is then the most that it takes anywhere, and `height` the
+    /// highest that it begins. 0: the row alone says what it is.
+    pub map: u32,
     pub emission: [f32; 3],
     pub _pad_emission: f32,
     /// The planet heights are measured above: its centre (world metres) and
@@ -77,9 +84,9 @@ impl Default for GlobalFogRow {
             height: 0.0,
             anisotropy: 0.0,
             sky_lit_from: 0.0,
-            _pad: 0.0,
+            drifts: 0,
             albedo: [1.0; 3],
-            _pad_albedo: 0.0,
+            map: 0,
             emission: [0.0; 3],
             _pad_emission: 0.0,
             planet: [0.0; 4],

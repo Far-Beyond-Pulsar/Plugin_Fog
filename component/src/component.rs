@@ -99,9 +99,19 @@ impl MediumProps {
     }
 }
 
+/// What the weather does to a global fog. Never saved.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OfWeather {
+    /// The authored medium, this many times as thick.
+    Grown(f32),
+    /// The medium is the weather's own, not authored at all, and this is which of
+    /// the amounts in the weather's maps it is made of ([`crate::weather`]).
+    Made(u32),
+}
+
 #[engine_class(category = "Rendering", clone, debug, serialize, deserialize)]
 #[category("Medium", category_color = "#D18F6F")]
-#[category("Volume", category_color = "#8F8F8F")]
+#[category("Weather", category_color = "#8FA8E0")]
 #[serde(default)]
 pub struct GlobalFogComponent {
     #[property(category = "Medium")]
@@ -111,16 +121,39 @@ pub struct GlobalFogComponent {
     /// distance. Needs an atmosphere in the level; without one it does nothing.
     #[property(min = 0.0, max = 100000.0, step = 1.0, category = "Medium")]
     pub sky_lit_from: f32,
+    /// Where the sky's weather is simulated, the haze is thicker in damp air,
+    /// and dust storms, rain and snow take away the view. The values below are
+    /// then those of a usual day.
+    #[property(category = "Weather")]
+    pub follows_weather: bool,
+    /// How much of the weather's dust, rain and snow is in the fog: 1 as much
+    /// as there is, 0 none.
+    #[property(min = 0.0, max = 20.0, step = 0.05, category = "Weather")]
+    pub weather_haze: f32,
+    /// The light that the weather's dust scatters, per color channel. The rest
+    /// it takes.
+    #[property(category = "Weather")]
+    pub dust_color: [f32; 3],
+    /// What the weather does to it now. No level has it.
+    #[serde(skip)]
+    pub of_weather: Option<OfWeather>,
     #[sub_props]
     #[serde(flatten)]
     pub medium: MediumProps,
 }
+
+/// The light that a dry planet's dust scatters: the color of butterscotch.
+pub(crate) const DUST_COLOR: [f32; 3] = [0.95, 0.78, 0.6];
 
 impl Default for GlobalFogComponent {
     fn default() -> Self {
         Self {
             enabled: true,
             sky_lit_from: 0.0,
+            follows_weather: true,
+            weather_haze: 1.0,
+            dust_color: DUST_COLOR,
+            of_weather: None,
             medium: MediumProps::default(),
         }
     }
