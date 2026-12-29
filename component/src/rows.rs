@@ -68,7 +68,7 @@ impl GlobalFogSourceRow {
                 medium.drifts = drifting_as(&medium);
                 medium.extinction *= by;
             }
-            Some(OfWeather::Made) => medium.drifts = 1,
+            Some(OfWeather::Made(amount)) => (medium.drifts, medium.map) = (1, amount + 1),
         }
         read(bytemuck::bytes_of(&medium))
     }
@@ -329,7 +329,7 @@ mod tests {
         assert!(was.drifts > 1 && row(&fog).drifts == was.drifts);
         fog.medium.albedo[0] = 0.5;
         assert_ne!(row(&fog).drifts, was.drifts);
-        fog.of_weather = Some(OfWeather::Made);
+        fog.of_weather = Some(OfWeather::Made(2));
         assert_eq!(row(&fog).drifts, 1);
         let saved = serde_json::to_value(&fog).unwrap();
         assert!(saved.get("of_weather").is_none(), "{saved}");

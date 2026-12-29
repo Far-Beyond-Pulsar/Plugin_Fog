@@ -59,6 +59,9 @@
 @group(0) @binding(30) var<uniform>      medium_grids:    array<MediumGrid, MOST_GRIDS>;
 @group(0) @binding(31) var               medium_tiles:    texture_3d<u32>;
 @group(0) @binding(32) var               medium_points:   texture_3d<f32>;
+/// The weather round the eye (fog_weather.wgsl).
+@group(0) @binding(37) var<uniform>      weather_frame:   WeatherFrame;
+@group(0) @binding(38) var               weather_points:  texture_3d<f32>;
 /// rgb = in-scattered radiance * density, a = extinction.
 @group(0) @binding(9) var                scatter_out:     texture_storage_3d<rgba16float, write>;
 
@@ -187,6 +190,9 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
     if media_far > range {
         range = min(exp2(ceil(log2(media_far * 1.05) * 2.0) * 0.5), 20000.0);
     }
+    // The weather is seen as far as it is known: a storm hides the mountains
+    // behind it, and has an edge.
+    range = max(range, weather_frame.reach);
     range = finite_clamp(range, MEDIA_NEAR + 0.01, 100000.0);
     media_list.history_compatible = select(0u, 1u,
         abs(media_list.previous_range - range) < 0.001 && media_list.previous_epoch == epoch && media_list.previous_quality == quality);
@@ -470,8 +476,9 @@ fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) 
 
 fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     var m: FogMedium;
+    let here = weather_here(p);
     for (var i = 0u; i < global_count(); i++) {
-        let config = global_media[global_index(i)];
+        let config = medium_here(global_media[global_index(i)], here);
         if world_medium_active(config) { m = add_world_medium(m, config, p, 1.0); }
     }
     for (var i = 0u; i < local_count(); i++) {
@@ -540,14 +547,40 @@ fn local_media_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) ->
     return tau;
 }
 
+/// What the weather's media take from `p` along `dir`: part by part, each three
+/// times as long as all before it, and as thick as the weather is in its middle.
+/// The first is as thick as at `p`, where mist fills one valley and not the next.
+const WEATHER_PARTS: u32 = 4u;
+fn weather_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
+    if weather_frame.reach <= 0.0 { return 0.0; }
+    var tau = 0.0;
+    var begins = 0.0;
+    var ends = distance / 27.0;
+    for (var part = 0u; part < WEATHER_PARTS; part++) {
+        let from_here = p + dir * begins;
+        let here = weather_here(select(p + dir * (0.5 * (begins + ends)), p, part == 0u));
+        for (var i = 0u; i < global_count(); i++) {
+            let m = global_media[global_index(i)];
+            if m.map == 0u || !world_medium_active(m) { continue; }
+            tau += global_optical_depth(world_config(medium_here(m, here)), m.planet, from_here, dir, ends - begins, 1u);
+        }
+        begins = ends;
+        ends *= 3.0;
+    }
+    return tau;
+}
+
 /// Every medium's optical depth from `p` along `dir`, the way of a light.
-fn medium_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
+/// `from_sun`: it comes through all of the weather, however near the light of
+/// other media is looked for.
+fn medium_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, from_sun: bool) -> f32 {
     let steps = max(media_list.light_samples, 1u);
     var tau = local_media_depth(p, dir, distance, steps);
     for (var i = 0u; i < global_count(); i++) {
         let m = global_media[global_index(i)];
-        if world_medium_active(m) { tau += global_optical_depth(world_config(m), m.planet, p, dir, distance, steps); }
+        if m.map == 0u && world_medium_active(m) { tau += global_optical_depth(world_config(m), m.planet, p, dir, distance, steps); }
     }
+    tau += weather_depth(p, dir, select(distance, max(distance, weather_frame.reach), from_sun));
     return min(tau, 80.0);
 }
 
@@ -789,8 +822,9 @@ fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32, ray_dir: vec3<f32>) {
         depths[k] = bounded;
         entered[k] = bounded;
     }
+    let here = weather_here(p);
     for (var i = 0u; i < global_count(); i++) {
-        let m = global_media[global_index(i)];
+        let m = medium_here(global_media[global_index(i)], here);
         if !world_medium_active(m) { continue; }
         let config = world_config(m);
         // A medium with no top has no outside: the even light is what it holds.
@@ -801,7 +835,8 @@ fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32, ray_dir: vec3<f32>) {
             // ends at a ground not known here.
             let way = around_way(k);
             let upwards = way - 2.0 * min(dot(way, up), 0.0) * up;
-            let depth = global_optical_depth(config, m.planet, p, upwards, media_list.light_max_distance, AROUND_STEPS);
+            let distance = select(media_list.light_max_distance, max(media_list.light_max_distance, weather_frame.reach), m.map != 0u);
+            let depth = global_optical_depth(config, m.planet, p, upwards, distance, AROUND_STEPS);
             depths[k] += depth;
             if has_top { entered[k] += depth; }
         }
@@ -908,7 +943,7 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
         scatter = vec3<f32>(helio_hg_phase(cos_theta, g));
         if from_sun { _ = local_media_depth(eval_pos, to_light, shadow_distance, 0u); }
     } else {
-        scatter = scattered(medium_depth(eval_pos, to_light, shadow_distance), cos_theta, g,
+        scatter = scattered(medium_depth(eval_pos, to_light, shadow_distance, from_sun), cos_theta, g,
             !from_sun);
     }
     if from_sun { vis *= mix(1.0, smoke_in_front(eval_pos, to_light), shadow_strength); }

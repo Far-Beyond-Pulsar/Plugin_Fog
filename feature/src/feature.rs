@@ -13,6 +13,7 @@ use helio_frame_api::{air_light, media, FrameNode, Slot};
 
 use crate::grids::Grids;
 use crate::shadow::{FogShadowPass, FogShadowPorts};
+use crate::weather::WeatherMaps;
 use crate::{FogSettings, VolumetricFogPass, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
 
 /// The scene buffers its medium comes from.
@@ -78,7 +79,8 @@ impl Feature for FogFeature {
                     let mut pass = pass
                         .with_settings(build.env.device, &settings)
                         .with_clock(build.env.shared(crate::rays::FogClock::default).clone())
-                        .with_grids(build.env.shared(Grids::default).clone());
+                        .with_grids(build.env.shared(Grids::default).clone())
+                        .with_weather(build.env.shared(WeatherMaps::default).clone());
                     if !helio_light_api::shadows_traced(build.env) {
                         // Untraced, the froxels read the maps out to the fog's distance, against
                         // the sky too. A view row may ask for another distance, which only the

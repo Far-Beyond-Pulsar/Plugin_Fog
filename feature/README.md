@@ -33,6 +33,12 @@ takes both lights by its share. It is the open sky, not darkened by what stands
 round the froxel nor by the medium. Without an atmosphere it does nothing, and
 local volumes keep their lights at any distance.
 
+A global medium with a `map` (1 to 4) is as thick at each point as the weather
+is there: the host publishes `WEATHER_ROUND` (`src/weather.rs`), two maps of 64 by
+64 points round the eye, and the medium takes what of its amount they have, at
+most its own extinction. The grid then reaches as far as the maps do. Without
+`WEATHER_ROUND` such a medium is nowhere.
+
 A local medium with a `grid` (1 to 128) is given at points instead: `LIVE_MEDIA`
 hands the pass each grid's blocks and where it is (`src/grids.rs`), the row's
 box bounds it, and the row's extinction and albedo scale what the points say.

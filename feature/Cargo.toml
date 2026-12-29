@@ -24,6 +24,7 @@ gpu = [
     "dep:helio-core",
     "dep:wgpu",
     "dep:glam",
+    "dep:half",
 ]
 # Row components for standalone hosts (`host_rows`): examples and tests
 # enable it; engines derive the rows from their own components.
@@ -50,6 +51,7 @@ pulsar_reflection = { workspace = true, optional = true }
 helio-core = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 glam = { workspace = true, optional = true }
+half = { workspace = true, features = ["bytemuck"], optional = true }
 bytemuck = { workspace = true, features = ["derive"] }
 pulsar_scenedb = { workspace = true }
 

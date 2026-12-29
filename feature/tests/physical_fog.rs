@@ -104,12 +104,13 @@ fn run(cmds: &mut CommandRecorder<'_>, pipeline: &wgpu::ComputePipeline, bg: &wg
     pass.set_bind_group(0, bg, &[]);
     pass.dispatch_workgroups(1, 1, 1);
 }
-/// The bindings of the media given at points, with none there.
+/// The bindings of the media given at points and of the weather, with none there.
 struct NoGrids {
     grids: wgpu::Buffer,
     tiles: wgpu::TextureView,
     points: wgpu::TextureView,
     sampler: wgpu::Sampler,
+    weather: wgpu::Buffer,
 }
 impl NoGrids {
     fn new(device: &wgpu::Device) -> Self {
@@ -133,14 +134,18 @@ impl NoGrids {
             tiles: texture(wgpu::TextureFormat::Rgba16Uint),
             points: texture(wgpu::TextureFormat::Rgba16Float),
             sampler: device.create_sampler(&Default::default()),
+            // `WeatherFrame`.
+            weather: buffer(device, &[0; 112], wgpu::BufferUsages::UNIFORM),
         }
     }
-    fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 4] {
+    fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 6] {
         [
             (8, wgpu::BindingResource::Sampler(&self.sampler)),
             (30, self.grids.as_entire_binding()),
             (31, wgpu::BindingResource::TextureView(&self.tiles)),
             (32, wgpu::BindingResource::TextureView(&self.points)),
+            (37, self.weather.as_entire_binding()),
+            (38, wgpu::BindingResource::TextureView(&self.points)),
         ]
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
     }
@@ -457,7 +462,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     let b = fog_medium_at(vec3<f32>(4,0,-10), -1000000.0);
     probes[0] = vec4<f32>(a.albedo, a.extinction);
     probes[1] = vec4<f32>(a.emissive, b.extinction);
-    probes[2] = vec4<f32>(exp(-medium_depth(vec3<f32>(0), vec3<f32>(0,0,-1), 20.0)), vec3<f32>(media_list.grid));
+    probes[2] = vec4<f32>(exp(-medium_depth(vec3<f32>(0), vec3<f32>(0,0,-1), 20.0, false)), vec3<f32>(media_list.grid));
     probes[3] = vec4<f32>(fog.fog_max_distance, f32(media_list.history_compatible), f32(media_list.has_medium), f32(media_list.light_samples));
 }
 "#
@@ -501,6 +506,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
                 (15, &l.buffer),
                 (16, &s.buffer),
                 (18, &resolved),
+                (37, &no_grids.weather),
             ],
         );
         let classify_bg = group(

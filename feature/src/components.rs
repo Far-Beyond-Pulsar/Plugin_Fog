@@ -41,7 +41,11 @@ pub struct GlobalFogRow {
     /// 0: a change is an edit, and shows at once.
     pub drifts: u32,
     pub albedo: [f32; 3],
-    pub _pad_albedo: f32,
+    /// Not 0: the medium is as thick at each point as the weather round the eye
+    /// says (`weather::WEATHER_ROUND`), 1 more than which of its amounts it is.
+    /// `extinction` is then the most that it takes anywhere, and `height` the
+    /// highest that it begins. 0: the row alone says what it is.
+    pub map: u32,
     pub emission: [f32; 3],
     pub _pad_emission: f32,
     /// The planet heights are measured above: its centre (world metres) and
@@ -82,7 +86,7 @@ impl Default for GlobalFogRow {
             sky_lit_from: 0.0,
             drifts: 0,
             albedo: [1.0; 3],
-            _pad_albedo: 0.0,
+            map: 0,
             emission: [0.0; 3],
             _pad_emission: 0.0,
             planet: [0.0; 4],
