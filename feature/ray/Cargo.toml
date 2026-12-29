@@ -11,7 +11,6 @@ default = ["gpu"]
 # server's components take their values from.
 gpu = [
     "dep:helio-light-api",
-    "dep:helio-foliage-api",
     "dep:helio-mesh-api",
     "dep:helio-mats",
     "dep:helio-scene-join",
@@ -28,8 +27,6 @@ host-rows = ["gpu", "dep:helio-components", "dep:pulsar_scenedb_derive"]
 
 [dependencies]
 helio-light-api = { workspace = true, optional = true }
-# The level's wind rows and the WGSL `Wind` row: the wisps drift with them.
-helio-foliage-api = { workspace = true, optional = true }
 # What the march's rays meet.
 helio-mesh-api = { workspace = true, optional = true }
 helio-mats = { workspace = true, optional = true }

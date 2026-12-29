@@ -21,9 +21,9 @@ use helio_core::{
 use helio_frame_api::gbuffer;
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET};
 use helio_frame_api::lighting::sun_transmittance;
-use helio_frame_api::media;
+use helio_frame_api::{media, wind};
 
-use crate::{RayFogSettings, RAY_FOG_GLOBAL_ROWS, RAY_FOG_VOLUME_ROWS, RAY_FOG_WIND_ROWS};
+use crate::{RayFogSettings, RAY_FOG_GLOBAL_ROWS, RAY_FOG_VOLUME_ROWS};
 
 /// What the pass reads and publishes. The shadow maps and the traced scene are
 /// both declared; a pass uses whichever it was built for.
@@ -60,13 +60,12 @@ impl Ports for RayFogPorts {
         let lights = io.scene(helio_light_api::SCENE_LIGHTS);
         let global_rows = io.scene(RAY_FOG_GLOBAL_ROWS);
         let volume_rows = io.scene(RAY_FOG_VOLUME_ROWS);
-        let wind = io.scene(RAY_FOG_WIND_ROWS);
         let scene = helio_mesh_api::OccluderScene::declare(io);
         Self {
             lights,
             global_rows,
             volume_rows,
-            wind,
+            wind: io.optional(wind::FRAME.name, wind::FRAME),
             sky_frame: io.optional("sky_frame", SKY_FRAME),
             depth: io.read("depth", gbuffer::DEPTH),
             sun_shadow_maps: io.optional("sun_shadow_maps", helio_light_api::SUN_SHADOW_MAPS),
@@ -186,10 +185,10 @@ pub(crate) fn volume_warning(dropped: u64, rows_full: bool) -> Option<String> {
     }
 }
 
-/// Storage buffers the maps march binds with the coarse sun map: its own eight
-/// (seven and the shadow matrices) and the map's frame row and texels. More than
+/// Storage buffers the maps march binds with the coarse sun map: its own seven
+/// (six and the shadow matrices) and the map's frame row and texels. More than
 /// wgpu's default limit of 8.
-pub(crate) const COARSE_STORAGE_BUFFERS: u32 = 10;
+pub(crate) const COARSE_STORAGE_BUFFERS: u32 = 9;
 
 /// Whether a device with `limits` can bind the coarse sun march.
 pub(crate) fn coarse_sun_fits(limits: &wgpu::Limits) -> bool {
@@ -206,13 +205,13 @@ pub(crate) fn coarse_refused_warning(limit: u32) -> String {
 }
 
 /// Storage buffers the maps march binds with the terrain's sun occlusion: its
-/// eight and the occlusion's page tables, and the coarse sun map's two where it
-/// is read.
+/// seven and the occlusion's page tables, and the coarse sun map's two where it
+/// is read. Without that map they are within wgpu's default limit.
 pub(crate) const fn terrain_storage_buffers(coarse: bool) -> u32 {
     if coarse {
         COARSE_STORAGE_BUFFERS + 1
     } else {
-        9
+        8
     }
 }
 
@@ -665,7 +664,7 @@ impl RayFogPass {
             helio_light_api::SHADOW_ATLAS_SNIPPET,
             helio_light_api::SHADOW_LOOKUP_SNIPPET,
             helio_light_api::SHADOW_VISIBILITY_SNIPPET,
-            helio_foliage_api::WIND_SNIPPET,
+            wind::SNIPPET,
             NO_TERRAIN_SNIPPET,
             NO_CLOUDS_SNIPPET,
         ]
@@ -724,7 +723,7 @@ impl RayFogPass {
             helio_light_api::LIGHT_LIST_SNIPPET,
             SKY_SNIPPET,
             helio_light_api::LIGHT_RAY_SNIPPET,
-            helio_foliage_api::WIND_SNIPPET,
+            wind::SNIPPET,
             RAYS_SNIPPET,
             NO_TERRAIN_SNIPPET,
             NO_CLOUDS_SNIPPET,
@@ -853,7 +852,7 @@ impl RayFogPass {
             storage_texture_entry(13, SCATTER_FORMAT, d2),
             storage_texture_entry(14, SCATTER_FORMAT, d2),
             buffer_entry(16, compute, rw),
-            buffer_entry(17, compute, ro),
+            buffer_entry(17, compute, uniform),
             buffer_entry(22, compute, uniform),
         ];
         if terrain {

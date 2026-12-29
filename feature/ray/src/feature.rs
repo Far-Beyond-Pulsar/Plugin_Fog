@@ -4,7 +4,7 @@
 //! colour. With the setting off the graph has no ray fog pass.
 
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
-use helio_frame_api::{media, FrameNode, Slot};
+use helio_frame_api::{media, wind, FrameNode, Slot};
 
 use crate::{RayFogPass, RayFogSettings, RAY_FOG_GLOBAL, RAY_FOG_VOLUMES};
 
@@ -24,7 +24,6 @@ impl Feature for RayFogFeature {
         registrar.consumes(helio_light_api::SCENE_LIGHTS);
         registrar.consumes(crate::RAY_FOG_GLOBAL_ROWS);
         registrar.consumes(crate::RAY_FOG_VOLUME_ROWS);
-        registrar.consumes(crate::RAY_FOG_WIND_ROWS);
         // On non-RT GPUs, ray fog marches sun and local-light shafts against the
         // shadow atlas, so demand it only when hardware ray queries are unavailable.
         // On ray-query GPUs, ray fog traces the frame's meshes and reads the
@@ -50,6 +49,8 @@ impl Feature for RayFogFeature {
                     if !settings.enabled {
                         return Ok(());
                     }
+                    // The wisps drift in it.
+                    wind::request(build)?;
                     let ray_queries = helio_feature_api::ray_queries_supported(build.env);
                     // The graph publishes a coarse map of the casters traced
                     // instead of drawn into the sun's maps. Rays meet them.

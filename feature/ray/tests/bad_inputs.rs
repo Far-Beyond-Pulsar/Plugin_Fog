@@ -268,7 +268,10 @@ fn march_with(
     let volume_rows = gpu.buffer(&[0; 160], storage);
     let resolved = gpu.buffer(&vec![0; (8 + 64 + 512 + 64 + 8) * 4], storage);
     let stats = gpu.buffer(&[0; 64], storage);
-    let wind = gpu.buffer(&[0; 48], storage);
+    let wind = gpu.buffer(
+        &[0; helio_frame_api::wind::FRAME_BYTES as usize],
+        wgpu::BufferUsages::UNIFORM,
+    );
     let sky = gpu.buffer(sky, wgpu::BufferUsages::UNIFORM);
 
     let binding = wgpu::TextureUsages::TEXTURE_BINDING;

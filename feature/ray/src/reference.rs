@@ -192,11 +192,11 @@ pub fn local_reference(intensity: f32, position: Vec3, o: Vec3, d: Vec3, span: (
 }
 
 /// How far the wisps have travelled, in wisps (`wisp_offset`): the pattern at
-/// `m / scale - offset`, so it moves the way drift and wind blow. `wind` is in
-/// m/s along the volume's axes.
-pub fn wisp_offset(row: &RayFogVolumeRow, wind: Vec3, time: f32) -> Vec3 {
-    let scale = row.wisp[0].max(0.01);
-    (Vec3::from_slice(&row.drift) * row.wisp[1] + wind * row.drift[3]) * (time / scale)
+/// `m / scale - offset`, so it moves the way drift and wind blow. `blown` is
+/// how far the wind has taken the air, m along the volume's axes.
+pub fn wisp_offset(row: &RayFogVolumeRow, blown: Vec3, time: f32) -> Vec3 {
+    let drift = Vec3::from_slice(&row.drift) * row.wisp[1] * time;
+    (drift + blown * row.drift[3]) / row.wisp[0].max(0.01)
 }
 
 // ── The wisps' noise ─────────────────────────────────────────────────────────

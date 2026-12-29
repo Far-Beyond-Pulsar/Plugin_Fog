@@ -341,16 +341,6 @@ target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
 test = "plugins/vendor/fog/tests/ray_fog_rows.rs"
 status = "unverified"
 
-[[buffer]]
-key = "ray_fog_wind"
-producers = []
-consumers = ["helio-pass-ray-fog"]
-owner = "fog ray feature (RAY_FOG_WIND_ROWS)"
-disposition = "keep: the wind the ray-fog medium drifts in"
-target_contract = "docs/public/docs/engine-dev/rendering/ray-fog.md"
-test = "none: no named test covers this row yet"
-status = "unverified"
-
 [[site]]
 pattern = "change-cursor"
 file = "plugins/vendor/fog/component/src/rows.rs"
