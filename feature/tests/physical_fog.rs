@@ -1248,6 +1248,17 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
     medium.extinction = 0.0;
     world.insert(entity, medium);
     near(sample(&world, &mut scene, &mut graph)[0], 19.5, 0.04);
+    // What the weather changes fades in; another medium shows at once.
+    medium.drifts = 7;
+    world.insert(entity, medium);
+    near(sample(&world, &mut scene, &mut graph)[0], 19.5, 0.04);
+    medium.emission[0] = 0.5;
+    world.insert(entity, medium);
+    let v = sample(&world, &mut scene, &mut graph)[0];
+    assert!((17.0..19.4).contains(&v), "{v} is no step of a blend");
+    medium.drifts = 8;
+    world.insert(entity, medium);
+    near(sample(&world, &mut scene, &mut graph)[0], 9.75, 0.04);
     world.despawn(entity);
     let v = sample(&world, &mut scene, &mut graph);
     assert_eq!(

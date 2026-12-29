@@ -6,12 +6,24 @@ use fog_component::{
     GlobalFogComponent, LocalFogVolumeComponent, RayFogComponent, RayFogVolumeComponent,
 };
 
+/// Makes the global fog that of the weather.
+#[cfg(feature = "gpu")]
+const WEATHER: pulsar_world_registry::System = pulsar_world_registry::System::new(
+    "pulsar.fog.weather",
+    fog_component::weather::follow_weather,
+)
+.after(&[pulsar_world_registry::systems::COMPONENTS]);
+
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
     p.components()
-        .class::<GlobalFogComponent>(ClassSpec::default())
+        .class::<GlobalFogComponent>(ClassSpec {
+            #[cfg(feature = "gpu")]
+            systems: &[WEATHER],
+            ..ClassSpec::default()
+        })
         .class::<LocalFogVolumeComponent>(ClassSpec::default())
         .class::<RayFogComponent>(ClassSpec::default())
         .class::<RayFogVolumeComponent>(ClassSpec::default());

@@ -232,7 +232,10 @@ fn light_hash_of(i: u32, light: GpuLight) -> u32 {
 // Authored media, by value: an edit (density, colour, emission, bounds) is a
 // discrete change that must show this frame, not fade in over the blend.
 // Animated smoke is time-driven and leaves the rows, so this hash, unchanged.
+// A medium that the weather changes is the one that it says it is: the blend
+// follows it, as it does a light.
 fn medium_hash_of(seed: u32, m: WorldMedium) -> u32 {
+    if m.drifts != 0u { return hash_word(hash_word(seed, m.enabled), m.drifts); }
     var h = hash_word(hash_word(seed, m.enabled), m.mode);
     h = hash_vector(h, vec4<f32>(m.extinction, m.height_falloff, m.height, m.anisotropy));
     h = hash_vector(h, vec4<f32>(m.albedo, m.sky_lit_from));

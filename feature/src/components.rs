@@ -36,7 +36,10 @@ pub struct GlobalFogRow {
     /// Metres from the camera beyond which the sky alone lights the medium, no
     /// sun, lamp or shadow; 0: its lights at any distance.
     pub sky_lit_from: f32,
-    pub _pad: f32,
+    /// Not 0: the values change by themselves, a bit at a time (the weather's),
+    /// so the pass blends the change in, and this says which medium it is.
+    /// 0: a change is an edit, and shows at once.
+    pub drifts: u32,
     pub albedo: [f32; 3],
     pub _pad_albedo: f32,
     pub emission: [f32; 3],
@@ -77,7 +80,7 @@ impl Default for GlobalFogRow {
             height: 0.0,
             anisotropy: 0.0,
             sky_lit_from: 0.0,
-            _pad: 0.0,
+            drifts: 0,
             albedo: [1.0; 3],
             _pad_albedo: 0.0,
             emission: [0.0; 3],

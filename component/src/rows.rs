@@ -47,11 +47,29 @@ fn read<T: bytemuck::Pod>(bytes: &[u8]) -> T {
     bytemuck::pod_read_unaligned(bytes)
 }
 
+/// A number for `medium` that no other one has, near enough, and not 0.
+fn drifting_as(medium: &helio_pass_volumetric_fog::GlobalFogRow) -> u32 {
+    let words: [u32; 20] = bytemuck::cast(*medium);
+    let mixed = words.iter().fold(0x811c_9dc5_u32, |hash, word| {
+        (hash ^ word).wrapping_mul(0x0100_0193).rotate_left(13)
+    });
+    mixed.max(2)
+}
+
 impl GlobalFogSourceRow {
     pub fn of(fog: &GlobalFogComponent) -> Self {
         let mut medium = fog.medium.to_medium();
         medium.enabled = u32::from(fog.enabled);
         medium.sky_lit_from = fog.sky_lit_from.max(0.0);
+        match fog.of_weather {
+            None => {}
+            // An edit still shows at once: it is another medium then.
+            Some(OfWeather::Grown(by)) => {
+                medium.drifts = drifting_as(&medium);
+                medium.extinction *= by;
+            }
+            Some(OfWeather::Made) => medium.drifts = 1,
+        }
         read(bytemuck::bytes_of(&medium))
     }
 }
@@ -293,6 +311,28 @@ mod tests {
             ..saved
         };
         assert_eq!(row(&fog).sky_lit_from, 55.0);
+    }
+
+    /// The weather thickens a haze a bit at a time, which the pass blends; what an
+    /// author changes is another medium, and shows at once.
+    #[test]
+    fn what_the_weather_changes_is_the_same_medium() {
+        let row = |fog: &GlobalFogComponent| -> helio_pass_volumetric_fog::GlobalFogRow {
+            read(bytemuck::bytes_of(&GlobalFogSourceRow::of(fog)))
+        };
+        let mut fog = GlobalFogComponent::default();
+        assert_eq!(row(&fog).drifts, 0);
+        fog.of_weather = Some(OfWeather::Grown(1.5));
+        let was = row(&fog);
+        assert_eq!(was.extinction, 1.5 * fog.medium.extinction);
+        fog.of_weather = Some(OfWeather::Grown(1.6));
+        assert!(was.drifts > 1 && row(&fog).drifts == was.drifts);
+        fog.medium.albedo[0] = 0.5;
+        assert_ne!(row(&fog).drifts, was.drifts);
+        fog.of_weather = Some(OfWeather::Made);
+        assert_eq!(row(&fog).drifts, 1);
+        let saved = serde_json::to_value(&fog).unwrap();
+        assert!(saved.get("of_weather").is_none(), "{saved}");
     }
 
     #[test]
