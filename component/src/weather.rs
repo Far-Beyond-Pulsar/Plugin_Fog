@@ -1,6 +1,6 @@
 //! A global fog follows the weather (`pulsar_air::weather`) where the game is
 //! seen from: damp air thickens it, and what the weather holds up in the air
-//! there (dust, rain, snow) is two media of its own beside it.
+//! there (dust, rain, snow, mist) is up to three media of its own beside it.
 //!
 //! The fog turns amounts into what they do to light, by what has been measured
 //! of each. The authored values stay as they are, and nothing here is saved.
@@ -54,13 +54,29 @@ const MIXES: f32 = 0.4 * 0.058;
 const MIXED_TO: f32 = 1000.0;
 const AT_THE_EYE: f32 = 6.2;
 
-/// Dust and what falls, up to where the clouds are, and the dust that the wind
-/// lifts just now, along the ground.
+/// A kg of mist in a cubic metre takes so much of the light in a metre: drops of
+/// 8 µm (191 where there is 0.1 g, Kunkel 1984).
+const MIST: f32 = 187.0;
+/// Metres up in which it gets three times as thin.
+const MIST_DEEP: f32 = 40.0;
+/// Mist lies in the low land: at the height that a quarter of the places so many
+/// metres around are under.
+const AROUND: f64 = 800.0;
+/// Of how much that is off, what each look puts right, and metres after which it
+/// is another land.
+const FOLLOWS: f32 = 0.2;
+const ELSEWHERE: f32 = 1000.0;
+
+/// Dust and what falls, up to where the clouds are, the dust that the wind lifts
+/// just now, along the ground, and mist in the low land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layer {
     Aloft,
     Low,
+    Mist,
 }
+
+const LAYERS: [Layer; 3] = [Layer::Aloft, Layer::Low, Layer::Mist];
 
 /// A medium that is made of the weather, on its component's instance.
 #[derive(Clone, Copy, Debug)]
@@ -101,7 +117,7 @@ fn mixed(parts: &[Part]) -> Option<Part> {
 
 /// The media that `weather` is, seen through at the ground, with dust of
 /// `dust_color`.
-fn media(weather: &Weather, dust_color: [f32; 3]) -> [(Layer, Option<Part>); 2] {
+fn media(weather: &Weather, dust_color: [f32; 3]) -> [(Layer, Option<Part>); 3] {
     let an_hour = |metres: f32| metres.max(0.0) * 1000.0 * 3600.0;
     let falls = Part {
         takes: RAIN.0 * an_hour(weather.rain).powf(RAIN.1) + SNOW * an_hour(weather.snow),
@@ -119,6 +135,11 @@ fn media(weather: &Weather, dust_color: [f32; 3]) -> [(Layer, Option<Part>); 2] 
         height: MIXED_TO / AT_THE_EYE,
         albedo,
     };
+    let mist = Part {
+        takes: MIST * weather.mist,
+        height: MIST_DEEP,
+        albedo: [1.0; 3],
+    };
     let reaches = weather.dust_reaches.max(MIXED_TO);
     let dust = Part {
         takes: (weather.dims - low) / reaches,
@@ -128,6 +149,7 @@ fn media(weather: &Weather, dust_color: [f32; 3]) -> [(Layer, Option<Part>); 2] 
     [
         (Layer::Aloft, mixed(&[dust, falls])),
         (Layer::Low, mixed(&[low_part])),
+        (Layer::Mist, mixed(&[mist])),
     ]
 }
 
@@ -180,6 +202,30 @@ fn down_to_ground(world: &World, place: DVec3, up: DVec3) -> Option<f64> {
     met.min_by(f64::total_cmp)
 }
 
+/// How high the low land around `eye` is, as `fog` measures heights, where it is
+/// so many metres `down` to the ground from a place against its up. None where
+/// nobody knows it.
+fn low_land(
+    fog: &GlobalFogComponent,
+    eye: DVec3,
+    down: impl Fn(DVec3, DVec3) -> Option<f64>,
+) -> Option<f64> {
+    let (_, up) = height_in(fog, eye);
+    let side = up.any_orthonormal_vector();
+    let other = up.cross(side);
+    let around = (0..8).map(|i| {
+        let (sine, cosine) = (f64::from(i) * std::f64::consts::FRAC_PI_4).sin_cos();
+        eye + AROUND * (side * cosine + other * sine)
+    });
+    let ground = |place: DVec3| {
+        let (height, up) = height_in(fog, place);
+        Some(height - down(place, up)?)
+    };
+    let mut heights: Vec<f64> = around.filter_map(ground).collect();
+    heights.sort_by(f64::total_cmp);
+    heights.get(heights.len() / 4).copied()
+}
+
 /// How much of the weather at this height over the ground is that of what one
 /// sees from there.
 fn seen_from(height: f64) -> f32 {
@@ -219,13 +265,17 @@ fn is_same(was: &GlobalFogComponent, now: &GlobalFogComponent) -> bool {
         && (a.planet_center, a.planet_radius) == (b.planet_center, b.planet_radius)
 }
 
-/// Makes `layer` what `fog` is: there is one, or none.
-fn show(world: &mut World, layer: Layer, fog: Option<GlobalFogComponent>) {
-    let instance = world
+/// The medium that is `layer`, if there is one.
+fn shown(world: &World, layer: Layer) -> Option<Entity> {
+    world
         .query::<&WeatherMedium>()
         .find(|(_, medium)| medium.0 == layer)
-        .map(|(instance, _)| instance);
-    match (instance, fog) {
+        .map(|(instance, _)| instance)
+}
+
+/// Makes `layer` what `fog` is: there is one, or none.
+fn show(world: &mut World, layer: Layer, fog: Option<GlobalFogComponent>) {
+    match (shown(world, layer), fog) {
         (Some(instance), Some(fog)) => {
             let was = world.get::<GlobalFogComponent>(instance);
             if was.is_some_and(|was| !is_same(was, &fog))
@@ -293,7 +343,7 @@ pub fn follow_weather(ctx: &mut SystemContext<'_>) {
         grow(world, other, None);
     }
     let Some((eye, instance)) = follows else {
-        for layer in [Layer::Aloft, Layer::Low] {
+        for layer in LAYERS {
             show(world, layer, None);
         }
         return;
@@ -320,17 +370,24 @@ pub fn follow_weather(ctx: &mut SystemContext<'_>) {
         instance,
         weather.map(|weather| 1.0 + (grown(weather.damp) - 1.0) * seen.min(1.0)),
     );
-    let none = [(Layer::Aloft, None), (Layer::Low, None)];
+    let none = LAYERS.map(|layer| (layer, None));
     for (layer, part) in weather.map_or(none, |weather| media(&weather, fog.dust_color)) {
         let part = part.map(|part| Part {
             takes: part.takes * seen,
             ..part
         });
-        show(
-            world,
-            layer,
-            part.map(|part| fog_of(&part, &fog, ground as f32)),
-        );
+        let ground = match (layer, &part) {
+            (Layer::Mist, Some(_)) => {
+                let low = low_land(&fog, eye, |place, up| down_to_ground(world, place, up))
+                    .unwrap_or(ground) as f32;
+                let was = shown(world, layer).and_then(|at| world.get::<GlobalFogComponent>(at));
+                was.map(|was| was.medium.height)
+                    .filter(|was| (low - was).abs() < ELSEWHERE)
+                    .map_or(low, |was| was + FOLLOWS * (low - was))
+            }
+            _ => ground as f32,
+        };
+        show(world, layer, part.map(|part| fog_of(&part, &fog, ground)));
     }
 }
 
@@ -377,9 +434,14 @@ mod tests {
             ..Weather::default()
         };
         assert!((500.0..1000.0).contains(&sees(&storm)), "{}", sees(&storm));
+        let dawn = Weather {
+            mist: 1.0e-4,
+            ..Weather::default()
+        };
+        assert!((150.0..300.0).contains(&sees(&dawn)), "{}", sees(&dawn));
     }
 
-    /// All the dust there is over a place is in the two media, however much of
+    /// All the dust there is over a place is in its two media, however much of
     /// it the wind lifts just now.
     #[test]
     fn no_dust_is_there_twice() {
@@ -408,6 +470,28 @@ mod tests {
         assert!((1.3..2.0).contains(&grown(0.9)), "{}", grown(0.9));
         assert_eq!(grown(1.0), grown(DAMPEST));
         assert!(grown(1.0) < 4.0);
+    }
+
+    /// From a hill one looks down on the mist: it lies as high as the valley
+    /// round it, on a planet too, and one pit in that does not take it all.
+    #[test]
+    fn mist_lies_in_the_low_land() {
+        let mut fog = GlobalFogComponent::default();
+        // Metres to the east and north of the hill's top.
+        let ground = |east: f64, north: f64| match east.hypot(north) {
+            away if away < 400.0 => 300.0,
+            _ if east > 700.0 => -500.0,
+            _ if north > 0.0 => 120.0,
+            _ => 40.0,
+        };
+        let flat = |place: DVec3, _| Some(place.y - ground(place.x, place.z));
+        let low = low_land(&fog, DVec3::Y * 302.0, flat).unwrap();
+        assert_eq!(low, 40.0);
+        fog.medium.planet_radius = 1.0e6;
+        let round = |place: DVec3, _| Some(place.length() - 1.0e6 - ground(place.x, place.z));
+        let low = low_land(&fog, DVec3::Y * 1_000_302.0, round).unwrap();
+        assert!((low - 40.0).abs() < 1.0e-6, "{low}");
+        assert_eq!(low_land(&fog, DVec3::ZERO, |_, _| None), None);
     }
 
     #[test]
