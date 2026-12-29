@@ -4,6 +4,7 @@
 //!use frame_sky
 //!use sky_table
 //!use light_list
+//!use frame_shelter
 // Read after fog_medium.wgsl (the medium itself, and `FogGlobals`).
 //
 // Volumetric fog — froxel grid (Hillaire, "Physically Based and Unified Volumetric
@@ -62,6 +63,9 @@
 /// The weather round the eye (fog_weather.wgsl).
 @group(0) @binding(37) var<uniform>      weather_frame:   WeatherFrame;
 @group(0) @binding(38) var               weather_points:  texture_3d<f32>;
+// What lies under a roof, by the frame.
+@group(0) @binding(41) var<uniform>      shelter_frame:   FrameShelter;
+@group(0) @binding(42) var               shelter_map:     texture_2d<f32>;
 /// rgb = in-scattered radiance * density, a = extinction.
 @group(0) @binding(9) var                scatter_out:     texture_storage_3d<rgba16float, write>;
 
@@ -474,9 +478,22 @@ fn add_world_medium(accum: FogMedium, m: WorldMedium, p: vec3<f32>, shape: f32) 
     return result;
 }
 
+// Metres under the first thing over a place that rain still reaches: what a
+// froxel at the ground holds is partly below it.
+const SHELTER_SLACK: f32 = 0.5;
+
+// The weather at `p`, without what falls where something is over it.
+fn weather_reaching(p: vec3<f32>) -> WeatherHere {
+    var here = weather_here(p);
+    if here.takes[WEATHER_FALLS] > 0.0 {
+        here.takes[WEATHER_FALLS] *= shelter_open(shelter_frame, shelter_map, p, SHELTER_SLACK);
+    }
+    return here;
+}
+
 fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     var m: FogMedium;
-    let here = weather_here(p);
+    let here = weather_reaching(p);
     for (var i = 0u; i < global_count(); i++) {
         let config = medium_here(global_media[global_index(i)], here);
         if world_medium_active(config) { m = add_world_medium(m, config, p, 1.0); }
@@ -830,7 +847,7 @@ fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32, ray_dir: vec3<f32>) {
         depths[k] = bounded;
         entered[k] = bounded;
     }
-    let here = weather_here(p);
+    let here = weather_reaching(p);
     for (var i = 0u; i < global_count(); i++) {
         let m = medium_here(global_media[global_index(i)], here);
         if !world_medium_active(m) { continue; }
