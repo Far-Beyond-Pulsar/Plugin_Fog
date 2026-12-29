@@ -4,6 +4,7 @@
 //! Without a GPU adapter the tests return at once.
 
 use glam::{DVec3, Vec3, Vec4};
+use helio_frame_api::shelter::{self, ShelterFrame};
 use helio_light_api::GpuLight;
 use helio_pass_volumetric_fog::weather::{MapPlace, Points, WeatherRound, SIDE};
 use helio_pass_volumetric_fog::GlobalFogRow;
@@ -50,6 +51,16 @@ fn weather(amounts: [Points; 2], later: f32, ground: Points) -> WeatherRound {
 /// The share of what is behind that is seen through at the left edge, in the
 /// middle and at the right, of the amount `map`.
 fn through(map: u32, falloff: f32, weather: Option<WeatherRound>) -> Option<[f32; 3]> {
+    through_under(map, falloff, weather, None)
+}
+
+/// [`through`] with roofs.
+fn through_under(
+    map: u32,
+    falloff: f32,
+    weather: Option<WeatherRound>,
+    shelter: Option<(ShelterFrame, Vec<f32>)>,
+) -> Option<[f32; 3]> {
     let seen = Seen {
         sun: GpuLight::default(),
         medium: GlobalFogRow {
@@ -64,6 +75,7 @@ fn through(map: u32, falloff: f32, weather: Option<WeatherRound>) -> Option<[f32
         },
         sky: None,
         weather,
+        shelter,
         depth: DEPTH,
     };
     Some(columns(&gpu()?, seen).map(|column| column.w))
@@ -115,4 +127,39 @@ fn mist_lies_on_the_low_land_of_its_place() {
         return;
     };
     assert!(seen[0] < 0.3 && seen[2] > 0.95, "{seen:?}");
+}
+
+/// A roof over all that is known of the left half keeps out the rain, and
+/// leaves the cloud that the air holds there.
+#[test]
+fn the_haze_of_rain_stays_out_from_under_a_roof() {
+    let all = || halves(Vec4::ONE, Vec4::ONE);
+    let place = shelter::Place::round(DVec3::ZERO, DVec3::Y);
+    let frame = place.frame(DVec3::ZERO);
+    // The columns' first way is the world's X.
+    assert!(place.ways[0].abs_diff_eq(DVec3::X, 1.0e-9));
+    let side = shelter::SIDE as usize;
+    let left = |i: usize| i % side < side / 2;
+    let roof: Vec<f32> = (0..side * side)
+        .map(|i| if left(i) { 3.0 } else { shelter::NOTHING })
+        .collect();
+    let depths = |map: u32| {
+        let weather = Some(weather([all(), all()], 0.0, all()));
+        let seen = through_under(map, 0.0, weather, Some((frame, roof.clone())))?;
+        Some(seen.map(|left| -left.ln() / TAKES))
+    };
+    let Some(rain) = depths(2) else {
+        return;
+    };
+    // Metres of the column at the edge until the map ends, ahead or aside.
+    let aside = (0.5f32).tan() * 16.0 / 9.0;
+    let known = shelter::REACH as f32 * 0.5 * (1.0 + aside * aside).sqrt() / aside.max(1.0);
+    let (under, open) = (rain[0], rain[2]);
+    assert!((open / edge() - 1.0).abs() < 0.02, "{rain:?}");
+    assert!(
+        (open - under - known).abs() < 2.0,
+        "{rain:?}, {known} m known"
+    );
+    let cloud = depths(1).unwrap();
+    assert!((cloud[0] / edge() - 1.0).abs() < 0.02, "{cloud:?}");
 }

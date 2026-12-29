@@ -54,6 +54,7 @@ fn column_of(
         medium,
         sky,
         weather: None,
+        shelter: None,
         depth: DEPTH,
     };
     column::columns(gpu, seen)[1].truncate()
