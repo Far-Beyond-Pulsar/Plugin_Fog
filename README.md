@@ -39,7 +39,7 @@ drawn, its settings and its editor UI. The engine and Helio do not know it by na
   the camera. The froxels march it toward the sun themselves, and take from that map only what is in front of it. A
   local volume that is not simulated casts none.
 - **The weather** (`fog_component::weather`): where a sky simulates one (`pulsar_air::weather`), the global fog follows
-  the weather at the eye. Damp air thickens the authored haze, and dust, rain and snow are up to two more global media
+  the weather at the eye. Damp air thickens the authored haze, and dust, rain, snow and mist are up to three more global media
   over the same ground, on objects that are never saved. Such rows say that they drift (`GlobalFogRow::drifts`), so the
   froxels blend the change and keep their history. The laws and their sources are in the module; how to use it is in
   Pulsar-Native's `docs/public/docs/engine-dev/rendering/weather.md`.
