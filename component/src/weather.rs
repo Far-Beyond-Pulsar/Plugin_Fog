@@ -24,9 +24,10 @@ use pulsar_air::weather::Weather;
 use pulsar_scene_model::attachments;
 use pulsar_scene_model::{SceneWorldExt as _, Transform, Transient, Visibility};
 use pulsar_scenedb::{Entity, World};
+use pulsar_solids::map::{Grid, Land};
 use pulsar_world_registry::SystemContext;
 
-use crate::maps::{ALL, Grid, GroundMap, Land, ground_of};
+use crate::maps::{ALL, GroundMap, land_under, map_place};
 use crate::{FogMode, GlobalFogComponent, MediumProps, OfWeather};
 
 /// Seconds that a map of the weather takes, and in which the next one is made.
@@ -239,7 +240,7 @@ fn most(points: &[Vec4]) -> Vec4 {
 impl AmountsMap {
     /// The one round `eye`, from few of its places: the next has them all.
     fn begin(world: &World, land: Land, eye: DVec3, here: Weather) -> Self {
-        let grid = land.round(eye, WEATHER_CELL, None);
+        let grid = land.round(eye, WEATHER_CELL, SIDE as u32, None);
         let mut few = Next::new(grid);
         let each = |k: usize| k * (SIDE - 1) / (FEW - 1);
         let places = (0..FEW * FEW).map(|i| each(i / FEW) * SIDE + each(i % FEW));
@@ -278,7 +279,7 @@ impl AmountsMap {
         if share < 1.0 {
             return;
         }
-        let grid = land.round(eye, WEATHER_CELL, Some(self.next.grid));
+        let grid = land.round(eye, WEATHER_CELL, SIDE as u32, Some(self.next.grid));
         let done = std::mem::replace(&mut self.next, Next::new(grid));
         if let Some(reaches) = done.reaches() {
             self.reaches += FOLLOWS * (reaches - self.reaches);
@@ -508,7 +509,7 @@ impl Around {
             return None;
         };
         self.here = here;
-        let (land, sources) = ground_of(world, Land::under(&fog.medium));
+        let (land, sources) = land_under(&fog.medium).ground(world);
         self.ground.go_on(&land, sources, eye, seconds);
         // Where nobody knows the ground, the fog's own is.
         let own = f64::from(fog.medium.height);
@@ -533,13 +534,13 @@ impl Around {
             None => AmountsMap::begin(world, land, eye, here),
         };
         let nowhere = || Points::from(vec![Vec4::ZERO; ALL]);
-        let amounts_at = land.map_place(&map.grid);
+        let amounts_at = map_place(&land, &map.grid);
         let told = WeatherRound {
             amounts_at,
             amounts: map.points.clone(),
             later: (map.since / MAP_LASTS) as f32,
             takes: seen * Vec4::new(1.0 / map.reaches, 1.0, 1.0, 1.0),
-            ground_at: ground.map_or(amounts_at, |ground| land.map_place(&ground.grid)),
+            ground_at: ground.map_or(amounts_at, |ground| map_place(&land, &ground.grid)),
             ground: ground.map_or_else(nowhere, |ground| ground.points.clone()),
             over: ground.map_or(own, |ground| ground.over) as f32,
             beyond: ground.map_or([0.0; 2], |ground| ground.mean),
