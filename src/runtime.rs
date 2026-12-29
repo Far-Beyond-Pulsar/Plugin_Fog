@@ -6,13 +6,17 @@ use fog_component::{
     GlobalFogComponent, LocalFogVolumeComponent, RayFogComponent, RayFogVolumeComponent,
 };
 
-/// Makes the global fog that of the weather.
+/// Makes the global fog that of the weather, in the editor too.
 #[cfg(feature = "gpu")]
 const WEATHER: pulsar_world_registry::System = pulsar_world_registry::System::new(
     "pulsar.fog.weather",
     fog_component::weather::follow_weather,
 )
-.after(&[pulsar_world_registry::systems::COMPONENTS]);
+.after(&[
+    pulsar_world_registry::systems::COMPONENTS,
+    "pulsar.sky.clouds",
+])
+.while_editing(fog_component::weather::is_settling);
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
