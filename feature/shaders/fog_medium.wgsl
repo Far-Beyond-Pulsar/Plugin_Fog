@@ -63,7 +63,10 @@ struct WorldMedium {
     sky_lit_from: f32,
     // Not 0: which medium it is, whose values change by themselves.
     drifts: u32,
-    albedo: vec3<f32>, _pad_albedo: f32,
+    albedo: vec3<f32>,
+    // Not 0: it is as thick as the weather says at each point, 1 more than
+    // which of its amounts it is (`fog_weather.wgsl`).
+    map: u32,
     emission: vec3<f32>, _pad_emission: f32,
     // Heights above a planet: centre (world m), radius (m); radius 0: along Y.
     planet: vec4<f32>,

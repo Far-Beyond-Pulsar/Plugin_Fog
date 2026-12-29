@@ -1,26 +1,42 @@
-//! A global fog follows the weather (`pulsar_air::weather`) where the game is
-//! seen from: damp air thickens it, and what the weather holds up in the air
-//! there (dust, rain, snow, mist) is up to three media of its own beside it.
+//! A global fog follows the weather (`pulsar_air::weather`) round the eye: damp
+//! air thickens it, and what the weather holds up in the air (dust, rain and
+//! snow, mist) is up to four media of its own beside it.
 //!
 //! The fog turns amounts into what they do to light, by what has been measured
 //! of each. The authored values stay as they are, and nothing here is saved.
 //!
-//! One place's weather is that of the air all round. Seen from far above it says
-//! nothing of the rest of the planet, so it is gone up there ([`FROM_ABOVE`]);
-//! the clouds show the weather then.
+//! The weather differs from place to place, so each of its media is as thick at
+//! each point as two maps say ([`crate::maps`],
+//! `helio_pass_volumetric_fog::weather`): a storm has an edge, and mist lies in
+//! one valley and not in the next. A frame computes a small part of the next
+//! map, and the fog goes from one to the other.
+//!
+//! Seen from far above that says nothing of the rest of the planet, so it is
+//! gone up there ([`FROM_ABOVE`]); the clouds show the weather then.
+
+use std::any::Any;
+use std::sync::Arc;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
-use glam::DVec3;
+use glam::{DVec3, Vec4};
+use helio_pass_volumetric_fog::weather::{Points, SIDE, WeatherRound};
 use pulsar_air::weather::Weather;
 use pulsar_scene_model::attachments;
 use pulsar_scene_model::{SceneWorldExt as _, Transform, Transient, Visibility};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
 
+use crate::maps::{ALL, Grid, GroundMap, Land, ground_of};
 use crate::{FogMode, GlobalFogComponent, MediumProps, OfWeather};
 
-/// Seconds between two looks at the weather.
-const ASKED_EVERY: f64 = 0.5;
+/// Seconds that a map of the weather takes, and in which the next one is made.
+const MAP_LASTS: f64 = 1.0;
+/// Places along a side that the first map has: all of them are more than one
+/// frame's work. A part of the map's points are these.
+const FEW: usize = 8;
+const _: () = assert!((SIDE - 1).is_multiple_of(FEW - 1));
+/// Metres from one point of it to the next.
+const WEATHER_CELL: f64 = 1000.0;
 /// Metres over the ground up to which it is the weather of what is seen, and
 /// from which it is not at all.
 const FROM_ABOVE: [f64; 2] = [6.0e3, 25.0e3];
@@ -59,117 +75,226 @@ const AT_THE_EYE: f32 = 6.2;
 const MIST: f32 = 187.0;
 /// Metres up in which it gets three times as thin.
 const MIST_DEEP: f32 = 40.0;
-/// Mist lies in the low land: at the height that a quarter of the places so many
-/// metres around are under.
-const AROUND: f64 = 800.0;
-/// Of how much that is off, what each look puts right, and metres after which it
-/// is another land.
-const FOLLOWS: f32 = 0.2;
-const ELSEWHERE: f32 = 1000.0;
+/// Of how much the height that dust reaches is off, what each map puts right.
+const FOLLOWS: f32 = 0.3;
 
-/// Dust and what falls, up to where the clouds are, the dust that the wind lifts
-/// just now, along the ground, and mist in the low land.
+/// What the weather holds up, and which amount of the maps it is: dust up to
+/// where the clouds are, what falls, the dust that the wind lifts just now, along
+/// the ground, and mist in the low land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Layer {
     Aloft,
+    Falls,
     Low,
     Mist,
 }
 
-const LAYERS: [Layer; 3] = [Layer::Aloft, Layer::Low, Layer::Mist];
+const LAYERS: [Layer; 4] = [Layer::Aloft, Layer::Falls, Layer::Low, Layer::Mist];
+
+/// Metres up in which there is a third left of each. That of the dust aloft is
+/// the weather's.
+const LOW_DEEP: f32 = MIXED_TO / AT_THE_EYE;
 
 /// A medium that is made of the weather, on its component's instance.
 #[derive(Clone, Copy, Debug)]
 struct WeatherMedium(Layer);
-
-/// Since the weather was asked for, on the instance of the fog that follows it.
-#[derive(Clone, Copy, Debug)]
-struct Asked(f64);
 
 /// How much thicker haze is in air this damp than on the day it is authored for.
 fn grown(damp: f32) -> f32 {
     ((1.0 - damp.clamp(0.0, DAMPEST)) / (1.0 - USUAL_DAMP)).powf(GROWS)
 }
 
-/// A part of a medium: how much of the light it takes in a metre at the ground,
-/// in how many metres up a third of that is left, and the share that it scatters.
-#[derive(Clone, Copy, Debug)]
-struct Part {
-    takes: f32,
-    height: f32,
-    albedo: [f32; 3],
-}
-
-/// One medium that does to light what `parts` do at the ground, and all the way
-/// up. None if that is nothing.
-fn mixed(parts: &[Part]) -> Option<Part> {
-    let takes: f32 = parts.iter().map(|part| part.takes).sum();
-    let mean = |of: &dyn Fn(&Part) -> f32| {
-        parts.iter().map(|part| part.takes * of(part)).sum::<f32>() / takes
-    };
-    // Less than any eye sees in 1000 km.
-    (takes > 1.0e-7).then(|| Part {
-        takes,
-        height: mean(&|part| part.height),
-        albedo: [0, 1, 2].map(|c| mean(&|part| part.albedo[c])),
-    })
-}
-
-/// The media that `weather` is, seen through at the ground, with dust of
-/// `dust_color`.
-fn media(weather: &Weather, dust_color: [f32; 3]) -> [(Layer, Option<Part>); 3] {
+/// What `weather` holds up over one place, by [`Layer`]. Of the dust aloft that
+/// is how much of the light from straight above it takes, and of the others how
+/// much each takes in a metre where it is thickest.
+fn amounts(weather: &Weather) -> Vec4 {
     let an_hour = |metres: f32| metres.max(0.0) * 1000.0 * 3600.0;
-    let falls = Part {
-        takes: RAIN.0 * an_hour(weather.rain).powf(RAIN.1) + SNOW * an_hour(weather.snow),
-        height: FALLS_FROM,
-        albedo: [1.0; 3],
-    };
-    let albedo = dust_color.map(|c| c.clamp(0.0, 1.0));
-    // What a kg of it over a square metre takes.
+    let falls = RAIN.0 * an_hour(weather.rain).powf(RAIN.1) + SNOW * an_hour(weather.snow);
+    // What a kg of dust over a square metre takes.
     let each_kg = weather.dims / weather.dust.max(1.0e-12);
     let mixes = MIXES * weather.wind.length().max(1.0);
     // Of all that is in the air, what is on its way up. It is no more than half.
     let low = (each_kg * weather.lifts * MIXED_TO / mixes).min(0.5 * weather.dims);
-    let low_part = Part {
-        takes: low * AT_THE_EYE / MIXED_TO,
-        height: MIXED_TO / AT_THE_EYE,
-        albedo,
-    };
-    let mist = Part {
-        takes: MIST * weather.mist,
-        height: MIST_DEEP,
-        albedo: [1.0; 3],
-    };
-    let reaches = weather.dust_reaches.max(MIXED_TO);
-    let dust = Part {
-        takes: (weather.dims - low) / reaches,
-        height: reaches,
-        albedo,
-    };
-    [
-        (Layer::Aloft, mixed(&[dust, falls])),
-        (Layer::Low, mixed(&[low_part])),
-        (Layer::Mist, mixed(&[mist])),
-    ]
+    Vec4::new(
+        weather.dims - low,
+        falls,
+        low / LOW_DEEP,
+        MIST * weather.mist,
+    )
 }
 
-/// The fog of `part` over the same planet as `of`, from `ground` up.
-fn fog_of(part: &Part, of: &GlobalFogComponent, ground: f32) -> GlobalFogComponent {
+/// The weather's fog of `layer`, over the same planet as `of`: it takes no more
+/// than `most` of the light in a metre and begins no higher than `begins`.
+fn fog_of(
+    layer: Layer,
+    of: &GlobalFogComponent,
+    (most, deep, begins): (f32, f32, f32),
+) -> GlobalFogComponent {
+    let dust = of.dust_color.map(|c| c.clamp(0.0, 1.0));
     GlobalFogComponent {
         enabled: true,
-        of_weather: Some(OfWeather::Made),
+        of_weather: Some(OfWeather::Made(layer as u32)),
         medium: MediumProps {
             mode: FogMode::HeightBased,
-            extinction: part.takes,
-            albedo: part.albedo,
+            extinction: most,
+            albedo: match layer {
+                Layer::Aloft | Layer::Low => dust,
+                Layer::Falls | Layer::Mist => [1.0; 3],
+            },
             emission: [0.0; 3],
             // Grains and drops are larger than light's waves.
             anisotropy: 0.7,
-            height_falloff: 1.0 / part.height,
-            height: ground,
+            height_falloff: 1.0 / deep,
+            height: begins,
             ..of.medium.clone()
         },
         ..of.clone()
+    }
+}
+
+/// The weather of the land round the eye, on the instance of the fog that
+/// follows it.
+#[derive(Clone, Debug, Default)]
+struct Around {
+    /// None until it is asked for the first time.
+    amounts: Option<AmountsMap>,
+    ground: GroundMap,
+    /// The weather at the eye.
+    here: Weather,
+    /// What the fog is told.
+    told: Option<Arc<WeatherRound>>,
+}
+
+/// [`amounts`] of the land round the eye, at two times, and those of the next
+/// time as they are made.
+#[derive(Clone, Debug)]
+struct AmountsMap {
+    land: Land,
+    grid: Grid,
+    points: [Points; 2],
+    /// Of all of them, the most of each.
+    most: Vec4,
+    /// Metres that the dust reaches up.
+    reaches: f32,
+    /// Whether anybody sees that they are not the same.
+    changes: bool,
+    /// Seconds since it goes from the first to the second.
+    since: f64,
+    next: Next,
+    /// The weather at the eye as the second began to be made, and the next.
+    asked: [Weather; 2],
+}
+
+#[derive(Clone, Debug)]
+struct Next {
+    grid: Grid,
+    points: Vec<Vec4>,
+    /// Of the dust, how much there is, and that times how high it reaches.
+    dust: [f32; 2],
+}
+
+impl Next {
+    fn new(grid: Grid) -> Self {
+        Self {
+            grid,
+            points: Vec::with_capacity(ALL),
+            dust: [0.0; 2],
+        }
+    }
+
+    /// Asks for more of it, until it has so `many` points.
+    fn fill(&mut self, world: &World, land: &Land, many: usize) {
+        let begins = self.points.len();
+        if begins < many.min(ALL) {
+            self.ask(world, land, begins..many.min(ALL));
+        }
+    }
+
+    /// Adds the weather of these points of the map.
+    fn ask(&mut self, world: &World, land: &Land, points: impl Iterator<Item = usize>) {
+        let places: Vec<DVec3> = points.map(|index| land.place(&self.grid, index)).collect();
+        let mut answers = Vec::with_capacity(places.len());
+        pulsar_air::weather::at_all(world, &places, &mut answers);
+        for weather in answers {
+            let weather = weather.unwrap_or_default();
+            self.dust[0] += weather.dims;
+            self.dust[1] += weather.dims * weather.dust_reaches.max(MIXED_TO);
+            self.points.push(amounts(&weather));
+        }
+    }
+
+    /// Metres that the dust in it reaches up, if it has any.
+    fn reaches(&self) -> Option<f32> {
+        let [all, up] = self.dust;
+        (all > 1.0e-6).then(|| up / all)
+    }
+}
+
+fn most(points: &[Vec4]) -> Vec4 {
+    points
+        .iter()
+        .fold(Vec4::ZERO, |most, point| most.max(*point))
+}
+
+impl AmountsMap {
+    /// The one round `eye`, from few of its places: the next has them all.
+    fn begin(world: &World, land: Land, eye: DVec3, here: Weather) -> Self {
+        let grid = land.round(eye, WEATHER_CELL, None);
+        let mut few = Next::new(grid);
+        let each = |k: usize| k * (SIDE - 1) / (FEW - 1);
+        let places = (0..FEW * FEW).map(|i| each(i / FEW) * SIDE + each(i % FEW));
+        few.ask(world, &land, places);
+        let between = |k: usize| {
+            let at = (k * (FEW - 1)) as f32 / (SIDE - 1) as f32;
+            let first = (at as usize).min(FEW - 2);
+            (first, at - first as f32)
+        };
+        let point = |index: usize| {
+            let ((x, along), (y, up)) = (between(index % SIDE), between(index / SIDE));
+            let row = |y: usize| few.points[y * FEW + x].lerp(few.points[y * FEW + x + 1], along);
+            row(y).lerp(row(y + 1), up)
+        };
+        let points: Points = (0..ALL).map(point).collect();
+        Self {
+            land,
+            grid,
+            most: most(&points),
+            points: [points.clone(), points],
+            reaches: few.reaches().unwrap_or(MIXED_TO),
+            // Until all of them are asked.
+            changes: true,
+            since: 0.0,
+            next: Next::new(grid),
+            asked: [here; 2],
+        }
+    }
+
+    /// `seconds` later, seen from `eye`.
+    fn go_on(&mut self, world: &World, land: Land, (eye, here): (DVec3, Weather), seconds: f64) {
+        self.land = land;
+        self.since += seconds;
+        let share = self.since / MAP_LASTS;
+        self.next.fill(world, &land, (share * ALL as f64) as usize);
+        if share < 1.0 {
+            return;
+        }
+        let grid = land.round(eye, WEATHER_CELL, Some(self.next.grid));
+        let done = std::mem::replace(&mut self.next, Next::new(grid));
+        if let Some(reaches) = done.reaches() {
+            self.reaches += FOLLOWS * (reaches - self.reaches);
+        }
+        let later: Points = done.points.into();
+        let earlier = done.grid.moved(&self.points[1], &self.grid);
+        self.points = [earlier.unwrap_or_else(|| later.clone()), later];
+        let [was, is] = &self.points;
+        self.most = most(was).max(most(is));
+        let seen = SHOWS * self.most;
+        let pairs = was.iter().zip(is.iter());
+        self.changes = pairs
+            .into_iter()
+            .any(|(a, b)| (*a - *b).abs().cmpgt(seen).any());
+        self.asked = [self.asked[1], here];
+        (self.grid, self.since) = (done.grid, 0.0);
     }
 }
 
@@ -183,47 +308,6 @@ fn height_in(fog: &GlobalFogComponent, place: DVec3) -> (f64, DVec3) {
         return (height, from.normalize_or(DVec3::Y));
     }
     (place.y, DVec3::Y)
-}
-
-/// Metres from `place` down to what is solid there. None where nothing is, or
-/// where it is not known yet.
-fn down_to_ground(world: &World, place: DVec3, up: DVec3) -> Option<f64> {
-    let line = pulsar_solids::Ray {
-        from: place,
-        way: -up,
-        reach: FROM_ABOVE[1],
-    };
-    let sources = pulsar_solids::sources(world);
-    let met = sources.iter().filter_map(|(_, placed)| {
-        let frame = placed.source.frame();
-        let line = frame.map_or(line, |frame| line.seen_from(&frame));
-        Some(placed.source.raycast(&line)?.distance)
-    });
-    met.min_by(f64::total_cmp)
-}
-
-/// How high the low land around `eye` is, as `fog` measures heights, where it is
-/// so many metres `down` to the ground from a place against its up. None where
-/// nobody knows it.
-fn low_land(
-    fog: &GlobalFogComponent,
-    eye: DVec3,
-    down: impl Fn(DVec3, DVec3) -> Option<f64>,
-) -> Option<f64> {
-    let (_, up) = height_in(fog, eye);
-    let side = up.any_orthonormal_vector();
-    let other = up.cross(side);
-    let around = (0..8).map(|i| {
-        let (sine, cosine) = (f64::from(i) * std::f64::consts::FRAC_PI_4).sin_cos();
-        eye + AROUND * (side * cosine + other * sine)
-    });
-    let ground = |place: DVec3| {
-        let (height, up) = height_in(fog, place);
-        Some(height - down(place, up)?)
-    };
-    let mut heights: Vec<f64> = around.filter_map(ground).collect();
-    heights.sort_by(f64::total_cmp);
-    heights.get(heights.len() / 4).copied()
 }
 
 /// How much of the weather at this height over the ground is that of what one
@@ -241,7 +325,7 @@ fn follower(world: &World, eye: DVec3) -> Option<Entity> {
         .filter(|(instance, fog)| {
             fog.enabled
                 && fog.follows_weather
-                && fog.of_weather != Some(OfWeather::Made)
+                && !matches!(fog.of_weather, Some(OfWeather::Made(_)))
                 && attachments::is_enabled(world, *instance)
         });
     let away =
@@ -334,79 +418,170 @@ pub fn follow_weather(ctx: &mut SystemContext<'_>) {
         .map(|eye| DVec3::from_array(eye.position));
     let follows = eye.and_then(|eye| Some((eye, follower(world, eye)?)));
     let others: Vec<Entity> = world
-        .query::<&Asked>()
+        .query::<&Around>()
         .map(|(instance, _)| instance)
         .filter(|other| follows.is_none_or(|(_, instance)| instance != *other))
         .collect();
     for other in others {
-        world.remove::<Asked>(other);
+        world.remove::<Around>(other);
         grow(world, other, None);
     }
-    let Some((eye, instance)) = follows else {
+    let fog = follows.and_then(|(eye, instance)| {
+        let fog = world.get::<GlobalFogComponent>(instance)?.clone();
+        Some((eye, instance, fog))
+    });
+    let Some((eye, instance, fog)) = fog else {
         for layer in LAYERS {
             show(world, layer, None);
         }
         return;
     };
-    let since = world.get::<Asked>(instance).map(|asked| asked.0 + seconds);
-    if let Some(since) = since.filter(|since| *since < ASKED_EVERY) {
-        world.insert(instance, Asked(since));
-        return;
-    }
     profiling::profile_scope!("Fog::Weather");
-    world.insert(instance, Asked(0.0));
-    let Some(fog) = world.get::<GlobalFogComponent>(instance).cloned() else {
-        return;
-    };
-    let (height, up) = height_in(&fog, eye);
-    let weather = pulsar_air::weather::at(world, eye);
-    let ground = weather.and_then(|_| down_to_ground(world, eye, up));
-    // Where nobody knows the ground, the fog's own is.
-    let ground = ground.map_or(f64::from(fog.medium.height), |down| height - down);
-    let seen = seen_from(height - ground) * fog.weather_haze.max(0.0);
-    let weather = weather.filter(|_| seen > 0.0);
+    let was = world.get_mut::<Around>(instance);
+    let mut around = was
+        .map(|mut was| std::mem::take(&mut *was))
+        .unwrap_or_default();
+    let shown = around.go_on(world, &fog, eye, seconds);
     grow(
         world,
         instance,
-        weather.map(|weather| 1.0 + (grown(weather.damp) - 1.0) * seen.min(1.0)),
+        shown.map(|shown| 1.0 + (grown(around.here.damp) - 1.0) * shown.min(1.0)),
     );
-    let none = LAYERS.map(|layer| (layer, None));
-    for (layer, part) in weather.map_or(none, |weather| media(&weather, fog.dust_color)) {
-        let part = part.map(|part| Part {
-            takes: part.takes * seen,
-            ..part
+    let parts = around.told.as_deref().zip(around.amounts.as_ref());
+    for layer in LAYERS {
+        let part = parts.and_then(|(told, map)| {
+            let index = layer as usize;
+            let most = told.takes[index] * map.most[index];
+            let deep = match layer {
+                Layer::Aloft => map.reaches,
+                Layer::Falls => FALLS_FROM,
+                Layer::Low => LOW_DEEP,
+                Layer::Mist => MIST_DEEP,
+            };
+            // A change that nobody would see is not told: no point takes more.
+            let bounds = (most * (1.0 + SHOWS), deep, around.begins(told.over, layer));
+            // Less than any eye sees in 1000 km.
+            (most > 1.0e-7).then(|| fog_of(layer, &fog, bounds))
         });
-        let ground = match (layer, &part) {
-            (Layer::Mist, Some(_)) => {
-                let low = low_land(&fog, eye, |place, up| down_to_ground(world, place, up))
-                    .unwrap_or(ground) as f32;
-                let was = shown(world, layer).and_then(|at| world.get::<GlobalFogComponent>(at));
-                was.map(|was| was.medium.height)
-                    .filter(|was| (low - was).abs() < ELSEWHERE)
-                    .map_or(low, |was| was + FOLLOWS * (low - was))
-            }
-            _ => ground as f32,
-        };
-        show(world, layer, part.map(|part| fog_of(&part, &fog, ground)));
+        show(world, layer, part);
     }
+    world.insert(instance, around);
+}
+
+impl Around {
+    /// The highest that a layer begins anywhere, over a ground that is `over`.
+    fn begins(&self, over: f32, layer: Layer) -> f32 {
+        let Some(ground) = &self.ground.ground else {
+            return over;
+        };
+        // Nor does one begin higher that is not told, by less than anybody sees.
+        over + match layer {
+            Layer::Aloft | Layer::Falls => ground.mean[0],
+            Layer::Low => ground.highest[0] + 1.0,
+            Layer::Mist => ground.highest[1] + 1.0,
+        }
+    }
+
+    /// Whether the fog is not yet what the weather is now.
+    fn is_settling(&self) -> bool {
+        let amounts = self.amounts.as_ref();
+        self.ground.is_coming()
+            || amounts.is_some_and(|map| map.changes || map.asked[0] != self.here)
+    }
+
+    /// `seconds` later, for `fog` seen from `eye`. Answers how much of the
+    /// weather is in the fog there. None without weather, or where it says
+    /// nothing of what is seen.
+    fn go_on(
+        &mut self,
+        world: &World,
+        fog: &GlobalFogComponent,
+        eye: DVec3,
+        seconds: f64,
+    ) -> Option<f32> {
+        let haze = fog.weather_haze.max(0.0);
+        let (height, _) = height_in(fog, eye);
+        let here = pulsar_air::weather::at(world, eye).filter(|_| haze > 0.0);
+        let far = height - f64::from(fog.medium.height) > 2.0 * FROM_ABOVE[1];
+        let Some(here) = here.filter(|_| !far) else {
+            *self = Self::default();
+            return None;
+        };
+        self.here = here;
+        let (land, sources) = ground_of(world, Land::under(&fog.medium));
+        self.ground.go_on(&land, sources, eye, seconds);
+        // Where nobody knows the ground, the fog's own is.
+        let own = f64::from(fog.medium.height);
+        let ground = self.ground.ground.as_ref();
+        let under = ground
+            .and_then(|ground| ground.at(&land, eye))
+            .unwrap_or(own);
+        let seen = seen_from(height - under) * haze;
+        if seen <= 0.0 {
+            (self.amounts, self.told) = (None, None);
+            return None;
+        }
+        let map = self
+            .amounts
+            .take()
+            .filter(|map| land.is_same(&map.land) && land.is_over(&map.grid, eye, WEATHER_CELL));
+        let map = match map {
+            Some(mut map) => {
+                map.go_on(world, land, (eye, here), seconds);
+                map
+            }
+            None => AmountsMap::begin(world, land, eye, here),
+        };
+        let nowhere = || Points::from(vec![Vec4::ZERO; ALL]);
+        let amounts_at = land.map_place(&map.grid);
+        let told = WeatherRound {
+            amounts_at,
+            amounts: map.points.clone(),
+            later: (map.since / MAP_LASTS) as f32,
+            takes: seen * Vec4::new(1.0 / map.reaches, 1.0, 1.0, 1.0),
+            ground_at: ground.map_or(amounts_at, |ground| land.map_place(&ground.grid)),
+            ground: ground.map_or_else(nowhere, |ground| ground.points.clone()),
+            over: ground.map_or(own, |ground| ground.over) as f32,
+            beyond: ground.map_or([0.0; 2], |ground| ground.mean),
+            reach: (0.5 * SIDE as f64 / amounts_at.ways[0].length()) as f32,
+        };
+        self.amounts = Some(map);
+        self.told = Some(Arc::new(told));
+        Some(seen)
+    }
+}
+
+/// Whether the fog is still on its way to what the weather is: a host that
+/// draws only what changes goes on until it is not.
+pub fn is_settling(world: &World) -> bool {
+    let mut all = world.query::<&Around>();
+    all.any(|(_, around)| around.is_settling())
+}
+
+/// The weather round the eye, for the passes that show it.
+pub fn publish_weather(
+    world: &World,
+    _problems: &mut Vec<String>,
+) -> Option<Arc<dyn Any + Send + Sync>> {
+    let mut all = world.query::<&Around>();
+    let told = all.find_map(|(_, around)| around.told.clone())?;
+    Some(told as _)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const DUST: [f32; 3] = [0.9, 0.7, 0.5];
-
     /// Metres one sees in them at the ground: to where 2% of the light is left.
     fn sees(weather: &Weather) -> f32 {
-        let takes = media(weather, DUST).map(|(_, part)| part.map_or(0.0, |part| part.takes));
-        3.912 / takes.iter().sum::<f32>()
+        let aloft = 1.0 / weather.dust_reaches.max(MIXED_TO);
+        3.912 / amounts(weather).dot(Vec4::new(aloft, 1.0, 1.0, 1.0))
     }
 
     #[test]
     fn clear_air_is_no_medium() {
         let clear = Weather::default();
-        assert!(media(&clear, DUST).iter().all(|(_, part)| part.is_none()));
+        assert_eq!(amounts(&clear), Vec4::ZERO);
     }
 
     /// What the weather services see: 1 to 2 km in 1 mm of snow an hour (as
@@ -454,12 +629,10 @@ mod tests {
                 wind: glam::Vec3::X * 15.0,
                 ..Weather::default()
             };
-            let parts = media(&storm, DUST).map(|(_, part)| part);
-            let all: f32 = parts.iter().flatten().map(|p| p.takes * p.height).sum();
+            let there = amounts(&storm);
+            let all = there.x + there.z * LOW_DEEP;
             assert!((all - 2.0).abs() < 1.0e-3, "{all} with {lifts}");
-            for part in parts.iter().flatten() {
-                assert_eq!(part.albedo.map(|c| (c * 10.0).round() / 10.0), DUST);
-            }
+            assert!(there.x >= there.z * LOW_DEEP);
         }
     }
 
@@ -470,28 +643,6 @@ mod tests {
         assert!((1.3..2.0).contains(&grown(0.9)), "{}", grown(0.9));
         assert_eq!(grown(1.0), grown(DAMPEST));
         assert!(grown(1.0) < 4.0);
-    }
-
-    /// From a hill one looks down on the mist: it lies as high as the valley
-    /// round it, on a planet too, and one pit in that does not take it all.
-    #[test]
-    fn mist_lies_in_the_low_land() {
-        let mut fog = GlobalFogComponent::default();
-        // Metres to the east and north of the hill's top.
-        let ground = |east: f64, north: f64| match east.hypot(north) {
-            away if away < 400.0 => 300.0,
-            _ if east > 700.0 => -500.0,
-            _ if north > 0.0 => 120.0,
-            _ => 40.0,
-        };
-        let flat = |place: DVec3, _| Some(place.y - ground(place.x, place.z));
-        let low = low_land(&fog, DVec3::Y * 302.0, flat).unwrap();
-        assert_eq!(low, 40.0);
-        fog.medium.planet_radius = 1.0e6;
-        let round = |place: DVec3, _| Some(place.length() - 1.0e6 - ground(place.x, place.z));
-        let low = low_land(&fog, DVec3::Y * 1_000_302.0, round).unwrap();
-        assert!((low - 40.0).abs() < 1.0e-6, "{low}");
-        assert_eq!(low_land(&fog, DVec3::ZERO, |_, _| None), None);
     }
 
     #[test]

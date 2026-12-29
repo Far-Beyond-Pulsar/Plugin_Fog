@@ -41,6 +41,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         settling: |_| false,
     });
 
+    // What the weather holds up in the air, by place.
+    p.add(ScenePayloadRegistration {
+        origin: p.origin(),
+        key: helio_pass_volumetric_fog::weather::WEATHER_ROUND.key(),
+        publish: fog_component::weather::publish_weather,
+        settling: fog_component::weather::is_settling,
+    });
+
     // Ray fog's source rows and the join that places a volume at its owner.
     p.add(SceneRowsRegistration {
         origin: p.origin(),

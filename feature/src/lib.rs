@@ -56,6 +56,8 @@ mod march;
 #[cfg(feature = "gpu")]
 mod settings;
 #[cfg(feature = "gpu")]
+pub mod weather;
+#[cfg(feature = "gpu")]
 pub use settings::{FogSettings, FOG};
 #[cfg(feature = "gpu")]
 pub mod rays;
@@ -189,7 +191,7 @@ fn shared_source() -> String {
     // (`//!use frame_air_light`) ahead of it; the prelude is the module's to
     // resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         helio_frame_api::media::SNIPPET.source,
         helio_frame_api::air_light::SNIPPET.source,
         helio_light_api::SUN_OCCLUSION_SNIPPET.source,
@@ -198,6 +200,7 @@ fn shared_source() -> String {
         SKY_TABLE_SNIPPET.source,
         helio_light_api::LIGHT_LIST_SNIPPET.source,
         include_str!("../shaders/fog_medium.wgsl"),
+        include_str!("../shaders/fog_weather.wgsl"),
         include_str!("../shaders/volumetric_fog.wgsl"),
         include_str!("../shaders/live_march.wgsl"),
     )
@@ -290,6 +293,8 @@ pub(crate) struct FogPorts {
     view_settings: Port<Buffer>,
     /// What of the local media is given at points.
     live_media: Opt<Value<Vec<PlacedMedium>>>,
+    /// What the weather holds up in the air, by place.
+    weather_round: Opt<Value<weather::WeatherRound>>,
     shadow_atlas: Opt<Texture>,
     static_shadow_atlas: Opt<Texture>,
     shadow_transmittance: Port<Texture>,
@@ -328,6 +333,7 @@ impl Ports for FogPorts {
             local_media,
             view_settings,
             live_media: io.payload(LIVE_MEDIA),
+            weather_round: io.payload(weather::WEATHER_ROUND),
             shadow_atlas: io.maybe("shadow_atlas", helio_light_api::SHADOW_ATLAS),
             static_shadow_atlas: io
                 .maybe("static_shadow_atlas", helio_light_api::STATIC_SHADOW_ATLAS),
@@ -379,6 +385,8 @@ pub struct VolumetricFogPass {
     media_reach: Option<(helio_light_api::MediaReach, f32)>,
     /// The media given at points, the graph's.
     grids: grids::Grids,
+    /// The weather round the eye, the graph's.
+    weather: weather::WeatherMaps,
     /// Draws them.
     march: march::LiveMarch,
     timing_query: Option<wgpu::QuerySet>,
@@ -523,6 +531,12 @@ impl VolumetricFogPass {
     /// Reads the media given at points from `grids`, which the fog's rays do too.
     pub fn with_grids(mut self, grids: grids::Grids) -> Self {
         self.grids = grids;
+        self
+    }
+
+    /// Reads the weather round the eye from `weather`, which the fog's rays do too.
+    pub fn with_weather(mut self, weather: weather::WeatherMaps) -> Self {
+        self.weather = weather;
         self
     }
 
@@ -710,6 +724,8 @@ impl VolumetricFogPass {
                 count: None,
             },
             tex3d(32),
+            uniform(37), // the weather round the eye
+            tex3d(38),
             tex3d(35),     // the light at them, the previous frame's
             storage3d(36), // and this one's
             wgpu::BindGroupLayoutEntry {
@@ -749,6 +765,7 @@ impl VolumetricFogPass {
                 storage_ro(15),
                 storage_ro(16),
                 storage_rw(18),
+                uniform(37),
             ],
         });
         let classify_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -977,6 +994,7 @@ impl VolumetricFogPass {
             medium_last_frame: true,
             media_reach: None,
             grids: grids::Grids::default(),
+            weather: weather::WeatherMaps::default(),
             march: march::LiveMarch::new(device, &shader),
             timing_query: None,
             classify_pipeline,
@@ -1141,6 +1159,11 @@ impl RenderPass for VolumetricFogPass {
             (ctx.device, ctx.queue),
             (ctx.frame_num, ctx.world_origin),
             live.as_deref().map_or(&[], |live| &live[..]),
+        );
+        self.weather.prepare(
+            (ctx.device, ctx.queue),
+            (ctx.frame_num, ctx.world_origin),
+            ctx.try_value(self.io.weather_round).as_deref(),
         );
         self.frame = ctx.frame_num as u32;
         self.time += ctx.delta_time.max(0.0);
@@ -1355,6 +1378,7 @@ impl RenderPass for VolumetricFogPass {
                         .collect::<Vec<_>>(),
                 })
             };
+        let weather = self.weather.views(ctx.device);
         if self.resolve_bg.is_none() {
             self.resolve_bg = Some(buffer_group(
                 "Fog SceneDB Resolve BG",
@@ -1366,6 +1390,7 @@ impl RenderPass for VolumetricFogPass {
                     (15, &local_buf),
                     (16, settings_buf),
                     (18, &self.resolved_fog_buf),
+                    (37, &weather.frame),
                 ],
             ));
             self.classify_bg = Some(buffer_group(
@@ -1498,6 +1523,14 @@ impl RenderPass for VolumetricFogPass {
                 wgpu::BindGroupEntry {
                     binding: 32,
                     resource: wgpu::BindingResource::TextureView(&grids.points),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 37,
+                    resource: weather.frame.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 38,
+                    resource: wgpu::BindingResource::TextureView(&weather.points),
                 },
                 wgpu::BindGroupEntry {
                     binding: 35,

@@ -41,7 +41,11 @@ pub struct GlobalFogComponent {
     #[gpu]
     pub albedo: [f32; 3],
     #[gpu]
-    pub _pad_albedo: f32,
+    /// Not 0: the medium is as thick at each point as the weather round the eye
+    /// says (`weather::WEATHER_ROUND`), 1 more than which of its amounts it is.
+    /// `extinction` is then the most that it takes anywhere, and `height` the
+    /// highest that it begins. 0: the row alone says what it is.
+    pub map: u32,
     #[gpu]
     pub emission: [f32; 3],
     #[gpu]
@@ -54,7 +58,7 @@ pub struct GlobalFogComponent {
     pub planet: [f32; 4],
 }
 
-same_layout!(GlobalFogComponent, crate::GlobalFogRow, crate::GLOBAL_FOG_MEDIA, "global_fog_media"; enabled, mode, extinction, height_falloff, height, anisotropy, sky_lit_from, drifts, albedo, _pad_albedo, emission, _pad_emission, planet);
+same_layout!(GlobalFogComponent, crate::GlobalFogRow, crate::GLOBAL_FOG_MEDIA, "global_fog_media"; enabled, mode, extinction, height_falloff, height, anisotropy, sky_lit_from, drifts, albedo, map, emission, _pad_emission, planet);
 
 /// Axis-aligned volume, its bounds in the frame's space (relative to
 /// `Renderer::world_origin`, as every position in a pass row). `medium` and `medium_planet` store raw bytes in

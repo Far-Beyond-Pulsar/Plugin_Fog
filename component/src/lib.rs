@@ -24,12 +24,14 @@ mod rows;
 pub use rows::*;
 
 pub mod component;
-#[cfg(feature = "gpu")]
-pub mod live;
 pub mod ground;
 #[cfg(feature = "gpu")]
-pub mod weather;
+pub mod live;
+#[cfg(feature = "gpu")]
+mod maps;
 pub mod ray_fog;
+#[cfg(feature = "gpu")]
+pub mod weather;
 pub use ground::{haze_for_air, haze_on_ground};
 
 pub use component::*;

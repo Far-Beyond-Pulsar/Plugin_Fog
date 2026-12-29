@@ -104,8 +104,9 @@ impl MediumProps {
 pub enum OfWeather {
     /// The authored medium, this many times as thick.
     Grown(f32),
-    /// The medium is the weather's own: not authored at all.
-    Made,
+    /// The medium is the weather's own, not authored at all, and this is which of
+    /// the amounts in the weather's maps it is made of ([`crate::weather`]).
+    Made(u32),
 }
 
 #[engine_class(category = "Rendering", clone, debug, serialize, deserialize)]
