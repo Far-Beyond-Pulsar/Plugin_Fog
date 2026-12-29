@@ -31,6 +31,19 @@ fn gpu() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
         (Arc::new(device), Arc::new(queue))
     })
 }
+/// Drivers write a function out wherever it is called, so a second call of a
+/// large one makes the first start of an editor longer by its size.
+#[test]
+fn the_injection_calls_its_large_functions_once_a_use() {
+    let source = helio_pass_volumetric_fog::shader_source();
+    let calls = |name: &str| {
+        source.matches(&format!("{name}(")).count() - source.matches(&format!("fn{name}(")).count()
+    };
+    assert_eq!(calls(" shaft_visibility"), 1);
+    // Toward a light, and around the froxel.
+    assert_eq!(calls(" local_media_depth"), 2);
+}
+
 fn buffer(device: &wgpu::Device, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("fog test"),
@@ -457,7 +470,7 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     let b = fog_medium_at(vec3<f32>(4,0,-10), -1000000.0);
     probes[0] = vec4<f32>(a.albedo, a.extinction);
     probes[1] = vec4<f32>(a.emissive, b.extinction);
-    probes[2] = vec4<f32>(exp(-medium_depth(vec3<f32>(0), vec3<f32>(0,0,-1), 20.0)), vec3<f32>(media_list.grid));
+    probes[2] = vec4<f32>(exp(-medium_depth(vec3<f32>(0), vec3<f32>(0,0,-1), 20.0, media_list.light_samples)), vec3<f32>(media_list.grid));
     probes[3] = vec4<f32>(fog.fog_max_distance, f32(media_list.history_compatible), f32(media_list.has_medium), f32(media_list.light_samples));
 }
 "#
