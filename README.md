@@ -38,6 +38,11 @@ drawn, its settings and its editor UI. The engine and Helio do not know it by na
   how much it stops, so the ground, the water, other media and what rays meet are under its smoke, out to 256 m from
   the camera. The froxels march it toward the sun themselves, and take from that map only what is in front of it. A
   local volume that is not simulated casts none.
+- **The weather** (`fog_component::weather`): where a sky simulates one (`pulsar_air::weather`), the global fog follows
+  the weather at the eye. Damp air thickens the authored haze, and dust, rain and snow are up to two more global media
+  over the same ground, on objects that are never saved. Such rows say that they drift (`GlobalFogRow::drifts`), so the
+  froxels blend the change and keep their history. The laws and their sources are in the module; how to use it is in
+  Pulsar-Native's `docs/public/docs/engine-dev/rendering/weather.md`.
 - **Ray fog** (`feature/ray`): selected ray fog volumes are outlined in the viewport
   (`fog.ray_volume_guides`). Where a graph publishes a coarse sun map (`impostors.fog_shadows`, off by default), the
   march that reads the shadow maps is also shadowed by the traced distant trees; the ray-query march is unchanged.

@@ -17,6 +17,9 @@ gpu = [
     "dep:glam",
     "dep:helio-fog-api",
     "dep:profiling",
+    "dep:engine_backend",
+    "dep:pulsar_air",
+    "dep:pulsar_solids",
     "dep:wgpu",
     "dep:helio-feature-api",
     "dep:helio-scene-join",
@@ -47,6 +50,10 @@ helio-scene-join = { workspace = true, optional = true }
 helio-fog-api = { workspace = true, optional = true }
 glam = { workspace = true, optional = true }
 profiling = { workspace = true, optional = true }
+# The weather where the game is seen from, and the ground under it.
+engine_backend = { path = "../../../../crates/core/engine_backend", default-features = false, optional = true }
+pulsar_air = { workspace = true, optional = true }
+pulsar_solids = { workspace = true, optional = true }
 helio-pass-volumetric-fog = { path = "../feature", default-features = false }
 helio-pass-ray-fog = { path = "../feature/ray", default-features = false }
 

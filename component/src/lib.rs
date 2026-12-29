@@ -7,7 +7,8 @@
 //! - Their rows ([`GlobalFogSourceRow`], [`LocalFogSourceRow`]): the media
 //!   rows SceneDB derives from the authored values; the plugin's row join
 //!   places a local volume at its owner (`helio_pass_volumetric_fog::scene_rows`).
-//! - What shows the media other plugins simulate ([`live`]).
+//! - What shows the media other plugins simulate ([`live`]), and what the
+//!   weather holds up in the air ([`weather`]).
 //! - The plugin's Helio feature ([`render_features`]:
 //!   `helio_pass_volumetric_fog::FogFeature`, the volumetric medium, the
 //!   frame's participating media, and its composite) and its scene rows
@@ -26,6 +27,8 @@ pub mod component;
 #[cfg(feature = "gpu")]
 pub mod live;
 pub mod ground;
+#[cfg(feature = "gpu")]
+pub mod weather;
 pub mod ray_fog;
 pub use ground::{haze_for_air, haze_on_ground};
 
