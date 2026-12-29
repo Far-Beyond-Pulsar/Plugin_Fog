@@ -13,7 +13,7 @@
 //!use sun_transmittance
 //!use ray_fog_sun_terrain
 //!use ray_fog_sun_clouds
-//!use helio_foliage_wind
+//!use frame_wind
 
 // ── Ray fog: resolve and march ───────────────────────────────────────────────
 //
@@ -177,8 +177,8 @@ struct Resolved {
 @group(0) @binding(13) var out_scatter: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(14) var out_info: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(16) var<storage, read_write> stats: array<atomic<u32>>;
-// The level's global wind (one foliage wind row, zero without one).
-@group(0) @binding(17) var<storage, read> level_wind: array<Wind>;
+// The frame's wind (zero without one).
+@group(0) @binding(17) var<uniform> frame_wind: FrameWind;
 // The frame's sky (zeroed without an atmosphere): the air the suns' light crosses.
 @group(0) @binding(22) var<uniform> sky_frame: SkyFrame;
 
@@ -437,17 +437,17 @@ fn volume_shape(v: VolumeRow, u: vec3<f32>) -> f32 {
 }
 
 // How far the wisps have travelled, in wisps: the authored drift at the wisps'
-// own speed, and the wind (m/s along the volume's axes) at the share of it they
-// follow (`helio_pass_ray_fog::reference::wisp_offset`).
-fn wisp_offset(v: VolumeRow, wind: vec3<f32>, scale: f32, time: f32) -> vec3<f32> {
-    return (v.drift.xyz * v.wisp.y + wind * v.drift.w) * (time / scale);
+// own speed, and how far the wind has taken the air (m along the volume's axes)
+// at the share of it they follow (`helio_pass_ray_fog::reference::wisp_offset`).
+fn wisp_offset(v: VolumeRow, blown: vec3<f32>, scale: f32, time: f32) -> vec3<f32> {
+    return (v.drift.xyz * v.wisp.y * time + blown * v.drift.w) / scale;
 }
 
 // The wisp multiplier at metres `m` from the volume's centre, along its axes
 //
-fn wisp_density(v: VolumeRow, m: vec3<f32>, wind: vec3<f32>) -> f32 {
+fn wisp_density(v: VolumeRow, m: vec3<f32>, blown: vec3<f32>) -> f32 {
     let scale = max(v.wisp.x, 0.01);
-    let offset = wisp_offset(v, wind, scale, g.time);
+    let offset = wisp_offset(v, blown, scale, g.time);
     // The tile spans four features (the base octave), so `scale` is about one wisp's size.
     let q = (m / scale - offset) * 0.25;
     let warp = noise_at(q * 0.5 + vec3<f32>(0.37, 0.11, 0.73)).g - 0.5;
@@ -592,7 +592,8 @@ struct RayFogMedium {
     use_sun: bool,
     use_local: bool,
     shaft_cap: f32,
-    wind: vec3<f32>,
+    /// How far the wind has taken the air, m.
+    blown: vec3<f32>,
 }
 
 // The knee's share `asked` for, under the setting's ceiling.
@@ -628,10 +629,10 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
             lights_n = min(resolved.vol_light_count[med.slot], MAX_VOLUME_LIGHTS);
         }
     }
-    // The wind in the volume's axes, m/s.
-    var wind = vec3<f32>(0.0);
+    // The same along the volume's axes.
+    var blown = vec3<f32>(0.0);
     if is_vol {
-        wind = vec3<f32>(dot(vol.inv0.xyz, med.wind), dot(vol.inv1.xyz, med.wind), dot(vol.inv2.xyz, med.wind)) * vol.extent.xyz;
+        blown = vec3<f32>(dot(vol.inv0.xyz, med.blown), dot(vol.inv1.xyz, med.blown), dot(vol.inv2.xyz, med.blown)) * vol.extent.xyz;
     }
     // The cap's reference: what a white diffuse surface receives from each light.
     var sun_cap = vec3<f32>(0.0);
@@ -697,7 +698,7 @@ fn integrate(med: RayFogMedium, t0: f32, t1: f32, n_steps: u32, offset: f32) {
             let u_local = volume_local(vol, p);
             sigma *= volume_shape(vol, u_local);
             if sigma > 0.0 && vol.mode == MODE_WISPY {
-                sigma *= wisp_density(vol, u_local * vol.extent.xyz, wind);
+                sigma *= wisp_density(vol, u_local * vol.extent.xyz, blown);
             }
         } else {
             let height = p.y + (g.origin_hi.y + g.origin_lo.y);
@@ -813,7 +814,6 @@ fn march_pixel(px: vec2<u32>) {
     let jitter = pixel_noise(px);
 
     var global_row = resolved.global_row;
-    let wind = level_wind[0].direction_speed.xyz * level_wind[0].direction_speed.w;
     var shaft_cap = limited_cap(DEFAULT_SHAFT_CAP);
     var base_steps = clamp(g.steps, 4u, MAX_STEPS);
     var volumes_here = 0u;
@@ -831,7 +831,7 @@ fn march_pixel(px: vec2<u32>) {
         med.use_sun = true;
         med.use_local = false;
         med.shaft_cap = shaft_cap;
-        med.wind = wind;
+        med.blown = frame_wind.blown;
         let t1 = min(t_surface, min(row.max_distance, g.max_distance));
         integrate(med, NEAR_METRES, t1, base_steps, jitter);
     }
@@ -872,7 +872,7 @@ fn march_pixel(px: vec2<u32>) {
         med.use_sun = row.lights != LIGHTS_LOCAL_ONLY;
         med.use_local = row.lights != LIGHTS_SUN_ONLY && g.local_lights != 0u;
         med.shaft_cap = shaft_cap;
-        med.wind = wind;
+        med.blown = frame_wind.blown;
         integrate(med, lo[j], hi[j], volume_steps(vol_steps, row.quality.x), fract(jitter + 0.37 * f32(j + 1u)));
         volumes_here++;
     }

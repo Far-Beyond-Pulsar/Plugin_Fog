@@ -54,6 +54,10 @@ struct FogGlobals {
     // The world origin modulo SMOKE_PERIOD (m): smoke noise is anchored to
     // the world.
     noise_phase: vec4<f32>,
+    // The wind (m/s) and how far it has taken the air (m): the frame's
+    // (helio_frame_api::wind), zero in still air.
+    wind: vec4<f32>,
+    blown: vec4<f32>,
 }
 
 struct WorldMedium {
@@ -124,7 +128,8 @@ fn density_at(p: vec3<f32>, config: FogUniforms, planet: vec4<f32>) -> f32 {
         density *= exp(-max(h, 0.0) * max(config.fog_height_falloff, 0.0));
     }
     if config.fog_mode == 2u {
-        let advected = (p + fog_globals.noise_phase.xyz) * SMOKE_SCALE - SMOKE_DRIFT * fog_globals.time;
+        let advected = (p + fog_globals.noise_phase.xyz - fog_globals.blown.xyz) * SMOKE_SCALE
+            - SMOKE_RISE * (SMOKE_SCALE * fog_globals.time);
         let coarse = smoke_noise(advected);
         let detail = smoke_noise(advected * 2.07 + vec3<f32>(coarse * 1.7));
         let billow = smoothstep(0.25, 0.72, coarse * 0.7 + detail * 0.3);
@@ -150,11 +155,12 @@ fn smoke_noise(p: vec3<f32>) -> f32 {
             mix(smoke_hash(i + vec3<f32>(0,1,1)), smoke_hash(i + vec3<f32>(1,1,1)), u.x), u.y), u.z);
 }
 
-/// World-space velocity of the smoke pattern: density_at samples noise at
-/// p * SMOKE_SCALE - SMOKE_DRIFT * time, so features travel at DRIFT / SCALE.
+/// Billows of smoke a metre.
 const SMOKE_SCALE: f32 = 0.24;
-const SMOKE_DRIFT: vec3<f32> = vec3<f32>(0.10, 0.24, 0.055);
-fn smoke_velocity() -> vec3<f32> { return SMOKE_DRIFT / SMOKE_SCALE; }
+/// How fast it rises, m/s. The wind takes it along besides.
+const SMOKE_RISE: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
+/// The velocity of the smoke's billows, for whoever looks up where they were.
+fn smoke_velocity() -> vec3<f32> { return SMOKE_RISE + fog_globals.wind.xyz; }
 
 // ── Media given at points ───────────────────────────────────────────────────
 

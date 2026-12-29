@@ -9,7 +9,7 @@ use std::sync::Arc;
 use helio_feature_api::{pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::lighting::sun_transmittance::{self, LOW_MEDIA_ORDER};
 use helio_frame_api::rays::stream::RegisterRayTracer;
-use helio_frame_api::{air_light, media, FrameNode, Slot};
+use helio_frame_api::{air_light, media, wind, FrameNode, Slot};
 
 use crate::grids::Grids;
 use crate::shadow::{FogShadowPass, FogShadowPorts};
@@ -66,6 +66,7 @@ impl Feature for FogFeature {
                 |build| {
                     // Adds whatever fills the air's light, before the pass reads it.
                     air_light::request(build, ROWS)?;
+                    wind::request(build)?;
                     let settings = build
                         .env
                         .setting::<FogSettings>()

@@ -12,6 +12,7 @@ use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Value};
 use helio_core::shader::DeferredCompute;
 use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult};
 use helio_frame_api::rays::stream::{self, RayClass, Stream, StreamPorts, Tracer, TracerId};
+use helio_frame_api::wind;
 
 use crate::grids::{GridViews, Grids, PlacedMedium, LIVE_MEDIA};
 use crate::weather::{WeatherMaps, WeatherRound, WeatherViews, WEATHER_ROUND};
@@ -41,6 +42,7 @@ pub fn tracer() -> Tracer {
         name: "fog",
         supported: Arc::new(|_| true),
         trace: Arc::new(|build, stream, id| {
+            wind::request(build)?;
             let clock = build.env.shared(FogClock::default).clone();
             let grids = build.env.shared(Grids::default).clone();
             let weather = build.env.shared(WeatherMaps::default).clone();
@@ -77,6 +79,8 @@ struct FogRaysPass {
     grids: Grids,
     weather_round: Opt<Value<WeatherRound>>,
     weather: WeatherMaps,
+    /// What smoke goes with.
+    wind: Opt<Buffer>,
     sampler: wgpu::Sampler,
     list: DeferredCompute,
     trace: DeferredCompute,
@@ -139,6 +143,7 @@ impl FogRaysPass {
             grids,
             weather_round: io.payload(WEATHER_ROUND),
             weather,
+            wind: io.maybe(wind::FRAME.name, wind::FRAME),
             sampler: device.create_sampler(&point_sampler()),
             decls: io.into_ports(),
             list: pipeline("list_rows"),
@@ -224,6 +229,7 @@ impl RenderPass for FogRaysPass {
         if !self.seen || self.media.iter().all(|&rows| ctx.rows(rows).is_none()) {
             return Ok(());
         }
+        FogGlobals::take_wind(ctx, self.wind, &self.globals);
         let [global, local] = self.media.map(|rows| ctx.buffer(rows));
         let [header, rays, hits] =
             [self.stream.header, self.stream.rays, self.stream.hits].map(|rows| ctx.buffer(rows));
