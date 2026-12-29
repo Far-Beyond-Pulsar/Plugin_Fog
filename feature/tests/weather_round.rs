@@ -134,7 +134,7 @@ fn mist_lies_on_the_low_land_of_its_place() {
 #[test]
 fn the_haze_of_rain_stays_out_from_under_a_roof() {
     let all = || halves(Vec4::ONE, Vec4::ONE);
-    let place = shelter::Place::round(DVec3::ZERO, DVec3::Y);
+    let place = shelter::Place::round(DVec3::ZERO, DVec3::Y, shelter::Level::Near);
     let frame = place.frame(DVec3::ZERO);
     // The columns' first way is the world's X.
     assert!(place.ways[0].abs_diff_eq(DVec3::X, 1.0e-9));
