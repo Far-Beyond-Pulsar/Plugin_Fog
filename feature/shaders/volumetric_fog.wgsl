@@ -495,6 +495,8 @@ fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
 
 fn global_optical_depth(config: FogUniforms, planet: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) -> f32 {
     if config.fog_mode == 0u { return max(config.fog_density, 0.0) * distance; }
+    var count = steps;
+    var ahead = dir;
     if config.fog_mode != 2u {
         // Integrate the exponential height profile analytically. Order the
         // endpoints by height so the exponent never grows or overflows. Over
@@ -502,18 +504,22 @@ fn global_optical_depth(config: FogUniforms, planet: vec4<f32>, p: vec3<f32>, di
         // shorter than the planet's radius).
         let rise = dot(dir, medium_up(p, planet));
         let slope = abs(rise);
-        if slope < 1e-8 { return density_at(p, config, planet) * distance; }
-        let height = medium_height(p, planet);
-        let low = min(height, height + rise * distance);
-        let below = clamp((config.fog_height - low) / slope, 0.0, distance);
-        let falloff = max(config.fog_height_falloff, 0.0);
-        let start = exp(-max(low + below * slope - config.fog_height, 0.0) * falloff);
-        return max(config.fog_density, 0.0) * (below + start * segment_integral(falloff * slope, distance - below));
+        if slope >= 1e-8 {
+            let height = medium_height(p, planet);
+            let low = min(height, height + rise * distance);
+            let below = clamp((config.fog_height - low) / slope, 0.0, distance);
+            let falloff = max(config.fog_height_falloff, 0.0);
+            let start = exp(-max(low + below * slope - config.fog_height, 0.0) * falloff);
+            return max(config.fog_density, 0.0) * (below + start * segment_integral(falloff * slope, distance - below));
+        }
+        // A level way: the density at `p` all along it.
+        count = 1u;
+        ahead = vec3<f32>(0.0);
     }
-    let step = distance / f32(steps);
+    let step = distance / f32(count);
     var tau = 0.0;
-    for (var i = 0u; i < steps; i++) {
-        tau += density_at(p + dir * ((f32(i) + 0.5) * step), config, planet) * step;
+    for (var i = 0u; i < count; i++) {
+        tau += density_at(p + ahead * ((f32(i) + 0.5) * step), config, planet) * step;
     }
     return tau;
 }
@@ -570,12 +576,12 @@ fn weather_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
     return tau;
 }
 
-/// Every medium's optical depth from `p` along `dir`, the way of a light.
-/// `from_sun`: it comes through all of the weather, however near the light of
-/// other media is looked for.
-fn medium_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, from_sun: bool) -> f32 {
-    let steps = max(media_list.light_samples, 1u);
+/// Every medium's optical depth from `p` along `dir`, the way of a light, in
+/// `steps` samples; with none, only `live_left`. `from_sun`: it comes through
+/// all of the weather, however near the light of other media is looked for.
+fn medium_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32, from_sun: bool) -> f32 {
     var tau = local_media_depth(p, dir, distance, steps);
+    if steps == 0u { return 0.0; }
     for (var i = 0u; i < global_count(); i++) {
         let m = global_media[global_index(i)];
         if m.map == 0u && world_medium_active(m) { tau += global_optical_depth(world_config(m), m.planet, p, dir, distance, steps); }
@@ -728,20 +734,22 @@ var<private> sample_was_lit: bool = false;
 var<private> sample_still_lit: bool = false;
 
 fn shaft_visibility_averaged(light_idx: u32, p: vec3<f32>) -> vec3<f32> {
-    if sample_t1 <= sample_t0 { return shaft_visibility(light_idx, p); }
+    let point = sample_t1 <= sample_t0;
+    let own_taps = select(sample_tap_count, 1u, point);
     var sum = vec3<f32>(0.0);
-    for (var k = 0u; k < sample_tap_count; k++) {
-        sum += shaft_visibility(light_idx, sample_taps[(sample_tap_first + k) % SHAFT_TAPS]);
+    // One loop: the compiler writes out every call of `shaft_visibility`.
+    for (var k = 0u; k < SHAFT_TAPS; k++) {
+        let own = k < own_taps;
+        // All stopped where light was: either the taps not taken are lit, or the
+        // light is gone and its history must go with it this frame. Look, until one
+        // answers; the sum stays the turn's own, so it is right on average.
+        if !own && (!sample_was_lit || sample_still_lit || any(sum > vec3<f32>(0.0))) { break; }
+        var tap = p;
+        if !point { tap = sample_taps[(sample_tap_first + k) % SHAFT_TAPS]; }
+        let lit = shaft_visibility(light_idx, tap);
+        if own { sum += lit; } else { sample_still_lit = any(lit > vec3<f32>(0.0)); }
     }
-    // All stopped where light was: either the taps not taken are lit, or the
-    // light is gone and its history must go with it this frame. Look, until one
-    // answers; the sum stays the turn's own, so it is right on average.
-    if sample_was_lit && !sample_still_lit && all(sum <= vec3<f32>(0.0)) {
-        for (var k = sample_tap_count; k < SHAFT_TAPS && !sample_still_lit; k++) {
-            sample_still_lit = any(shaft_visibility(light_idx, sample_taps[(sample_tap_first + k) % SHAFT_TAPS]) > vec3<f32>(0.0));
-        }
-    }
-    return sum / f32(sample_tap_count);
+    return sum / f32(own_taps);
 }
 
 // ── Light that scatters more than once ──────────────────────────────────────
@@ -937,15 +945,14 @@ fn inscatter_from_light(light_idx: u32, p: vec3<f32>, ray_dir: vec3<f32>, anisot
     if shadow_strength > 0.0 && atten > 0.0 { vis = mix(vec3<f32>(1.0), shaft_visibility_averaged(light_idx, p), shadow_strength); }
     if all(vis <= vec3<f32>(0.0)) || atten <= 0.0 { return vec3<f32>(0); }
     // Single scattering: the plain phase, and no shadow of the medium on itself.
-    var scatter: vec3<f32>;
     let from_sun = light.light_type == LIGHT_DIRECTIONAL;
-    if single {
-        scatter = vec3<f32>(helio_hg_phase(cos_theta, g));
-        if from_sun { _ = local_media_depth(eval_pos, to_light, shadow_distance, 0u); }
-    } else {
-        scatter = scattered(medium_depth(eval_pos, to_light, shadow_distance, from_sun), cos_theta, g,
-            !from_sun);
+    var depth = 0.0;
+    if !single || from_sun {
+        depth = medium_depth(eval_pos, to_light, shadow_distance,
+            select(max(media_list.light_samples, 1u), 0u, single), from_sun);
     }
+    var scatter = vec3<f32>(helio_hg_phase(cos_theta, g));
+    if !single { scatter = scattered(depth, cos_theta, g, !from_sun); }
     if from_sun { vis *= mix(1.0, smoke_in_front(eval_pos, to_light), shadow_strength); }
 
     let radiance = light.color_intensity.rgb * light.color_intensity.w * sun_air(light, p, to_light);
