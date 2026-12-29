@@ -53,6 +53,9 @@ pub struct Ground {
 const AROUND: f64 = 800.0;
 /// Metres from one point of the ground's map to the next.
 const GROUND_CELL: f64 = 250.0;
+/// Metres of ground that each of its points is told the height of: a terrain's
+/// ground of a whole cell has lost its valleys.
+const GROUND_WIDTH: f64 = 16.0;
 /// Seconds after which it is asked again, where a source is still loading, and
 /// where people may have changed it.
 const AGAIN: f64 = 4.0;
@@ -162,18 +165,19 @@ fn heights(
                 });
             }
             Land::Ball { radius, .. } => {
-                let area = grid.round_columns([0..SIDE, row..row + ROWS]);
-                let from = heights.len();
-                heights.resize(from + area.len(), f64::NAN);
-                for placed in sources {
-                    if !placed.source.round_map(&area, &mut tops) {
-                        return None;
-                    }
-                    for (height, top) in heights[from..].iter_mut().zip(&tops) {
-                        if let Some(top) = top {
-                            *height = height.max(top.height - radius);
+                let cell = GROUND_WIDTH.min(land.metres(grid)) / radius;
+                for index in row * SIDE..(row + ROWS) * SIDE {
+                    let area = grid.round_column(index, cell);
+                    let mut height = f64::NAN;
+                    for placed in sources {
+                        if !placed.source.round_map(&area, &mut tops) {
+                            return None;
+                        }
+                        if let Some(Some(top)) = tops.first() {
+                            height = height.max(top.height - radius);
                         }
                     }
+                    heights.push(height);
                 }
             }
         }
@@ -364,13 +368,12 @@ mod tests {
         assert_eq!(asked(), 1);
         let ground = go_on(eye, AGAIN).expect("it is there");
         assert_eq!(ground.at(&land, eye).map(f64::round), Some(700.0));
-        // Some rows at once.
-        let all = 1 + SIDE / ROWS;
+        let all = 1 + ALL;
         assert_eq!(asked(), all);
         // The land of a planet stays as it is, and there is more of it further on.
         go_on(eye + DVec3::X * 500.0, 10.0);
         assert_eq!(asked(), all);
         go_on(eye + DVec3::X * 4000.0, 10.0);
-        assert_eq!(asked(), all + SIDE / ROWS);
+        assert_eq!(asked(), all + ALL);
     }
 }
