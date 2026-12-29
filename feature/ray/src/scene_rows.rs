@@ -1,8 +1,6 @@
 //! Ray fog's scene rows: the components' source rows placed into the rows the
 //! march reads (a row join, `helio_scene_join::RowJoin`). A global row is copied
-//! as it is, a volume's transform comes from its owner, and the level's global
-//! wind (the foliage api's source rows, none without that plugin) is packed into
-//! one row.
+//! as it is, and a volume's transform comes from its owner.
 
 use helio_scene_join::{
     placement::GATE_HIDDEN, BufferKey, Placement, RowJoin, RowJoinKeys, RowTable,
@@ -61,16 +59,6 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: RayFogRowSo
             .placed_by(VOLUME_PLACEMENT)
             .gated_on(VOLUME_ENABLED_WORD)
             .packed(crate::MAX_SCENE_VOLUMES),
-            RowTable::new(
-                "Ray Fog Rows Wind",
-                BufferKey::of(crate::RAY_FOG_WIND),
-                BufferKey::of(helio_foliage_api::WIND_SOURCES_BUFFER),
-                helio_foliage_api::WIND_SOURCE_ROW_BYTES,
-                (size_of::<helio_foliage_api::FoliageWindRow>() / 4) as u32,
-                0,
-            )
-            .gated_on(helio_foliage_api::GLOBAL_WIND_MARK_WORD)
-            .packed(1),
         ],
     )
 }

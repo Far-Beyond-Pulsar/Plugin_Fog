@@ -284,18 +284,18 @@ fn a_spots_lit_interval_matches_its_cone() {
 }
 
 #[test]
-fn the_wisps_move_with_the_wind_they_follow() {
+fn the_wisps_go_with_the_air_they_follow() {
     let mut row = RayFogVolumeRow::default();
     row.wisp = [2.0, 0.4, 5.0, 0.6];
-    row.drift = [0.0, 0.0, 0.0, 0.5];
-    let wind = Vec3::new(3.0, 0.0, 0.0);
-    // What the pattern shows at m at time 0 it shows 0.5 * 3 m/s downwind a second later.
-    let at = |m: Vec3, t: f32| m / row.wisp[0] - wisp_offset(&row, wind, t);
-    let m = Vec3::new(1.0, 2.0, 3.0);
-    assert!((at(m, 0.0) - at(m + wind * 0.5, 1.0)).length() < 1e-5);
-    row.drift[3] = 0.0;
-    assert_eq!(wisp_offset(&row, wind, 1.0), Vec3::ZERO);
-    assert!(MARCH_SHADER.contains("level_wind[0].direction_speed"));
+    row.drift = [1.0, 0.0, 0.0, 0.5];
+    // What the pattern shows at m it shows half as far on as the air has gone
+    // since, and a drift of its own on: also where the wind has turned.
+    let at = |m: Vec3, blown: Vec3, t: f32| m / row.wisp[0] - wisp_offset(&row, blown, t);
+    let (m, blown) = (Vec3::new(1.0, 2.0, 3.0), Vec3::new(3.0, 0.0, -7.0));
+    let on = m + blown * 0.5 + Vec3::X * 0.4 * 5.0;
+    assert!((at(m, Vec3::ZERO, 0.0) - at(on, blown, 5.0)).length() < 1e-5);
+    row.drift = [0.0; 4];
+    assert_eq!(wisp_offset(&row, blown, 1.0), Vec3::ZERO);
 }
 
 #[test]
@@ -426,7 +426,7 @@ fn every_march_takes_the_same_sun_terms() {
 }
 
 /// The terrain's page tables are one more storage buffer: a device at wgpu's
-/// default limit marches the maps without them and says so.
+/// default limit has room for them, but not beside the coarse sun map.
 #[test]
 fn the_terrain_term_is_bound_only_within_the_storage_buffer_limit() {
     use crate::pass::{terrain_fits, terrain_refused_warning, terrain_storage_buffers};
@@ -448,13 +448,14 @@ fn the_terrain_term_is_bound_only_within_the_storage_buffer_limit() {
         storage_buffers(RayFogPass::march_coarse_snippets()),
         terrain_storage_buffers(true)
     );
-    assert!(!terrain_fits(&wgpu::Limits::default(), false));
+    assert!(terrain_fits(&wgpu::Limits::default(), false));
+    assert!(!terrain_fits(&wgpu::Limits::default(), true));
     let at = |limit| wgpu::Limits {
         max_storage_buffers_per_shader_stage: limit,
         ..wgpu::Limits::default()
     };
-    assert!(terrain_fits(&at(9), false) && !terrain_fits(&at(10), true));
-    assert!(terrain_fits(&at(11), true));
+    assert!(!terrain_fits(&at(7), false) && !terrain_fits(&at(9), true));
+    assert!(terrain_fits(&at(8), false) && terrain_fits(&at(10), true));
     assert!(terrain_refused_warning(8).starts_with("WARNING: "));
 }
 

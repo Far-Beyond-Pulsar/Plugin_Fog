@@ -87,7 +87,7 @@ use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_SNIPPET, SKY_TABLE, SKY_TABL
 #[cfg(feature = "gpu")]
 use helio_frame_api::lighting::sun_transmittance;
 #[cfg(feature = "gpu")]
-use helio_frame_api::{air_light, gbuffer, media};
+use helio_frame_api::{air_light, gbuffer, media, wind as frame_wind};
 
 pub mod components;
 pub use components::*;
@@ -242,6 +242,10 @@ struct FogGlobals {
     /// The world origin modulo [`SMOKE_PERIOD`], which anchors smoke noise to
     /// the world.
     noise_phase: [f32; 4],
+    /// The wind and how far it has taken the air: written by
+    /// [`FogGlobals::take_wind`], zero in still air.
+    wind: [f32; 4],
+    blown: [f32; 4],
 }
 
 #[cfg(feature = "gpu")]
@@ -263,6 +267,24 @@ impl FogGlobals {
                 .extend(0.0)
                 .to_array(),
             ..Zeroable::zeroed()
+        }
+    }
+
+    /// Copies what smoke goes with from the frame's wind to `globals`, which
+    /// this frame has written.
+    fn take_wind(ctx: &mut PassContext, wind: Opt<Buffer>, globals: &wgpu::Buffer) {
+        let Some(wind) = ctx.try_buffer(wind) else {
+            return;
+        };
+        let mut cmds = ctx.graphics_cmds();
+        for (from, to) in [
+            (0, std::mem::offset_of!(FogGlobals, wind)),
+            (
+                frame_wind::BLOWN_AT,
+                std::mem::offset_of!(FogGlobals, blown),
+            ),
+        ] {
+            cmds.copy_buffer_to_buffer(&wind, from, globals, to as u64, 16);
         }
     }
 }
@@ -308,6 +330,8 @@ pub(crate) struct FogPorts {
     sun_transmittance_frame: Port<Buffer>,
     sky_frame: Port<Buffer>,
     sky_table: Port<Buffer>,
+    /// What smoke goes with.
+    wind: Opt<Buffer>,
     /// The light the air holds; blank (nothing) without a publisher.
     air_light: Port<Texture>,
     occluders: helio_mesh_api::RayOccluderPorts,
@@ -354,6 +378,7 @@ impl Ports for FogPorts {
                 .optional("sun_transmittance_frame", sun_transmittance::FRAME),
             sky_frame: io.optional("sky_frame", SKY_FRAME),
             sky_table: io.optional("sky_table", SKY_TABLE),
+            wind: io.maybe(frame_wind::FRAME.name, frame_wind::FRAME),
             air_light: io.optional("air_light", air_light::VOLUME),
             occluders: helio_mesh_api::RayOccluderPorts::declare(io, scene),
             depth: io.read("depth", gbuffer::DEPTH),
@@ -1263,6 +1288,7 @@ impl RenderPass for VolumetricFogPass {
         if self.quiet {
             return Ok(());
         }
+        FogGlobals::take_wind(ctx, self.io.wind, &self.globals_buf);
         if !self.fallback_shadow_cleared {
             let mut cmds = ctx.graphics_cmds();
             let _clear = cmds.begin_render_pass(&wgpu::RenderPassDescriptor {
