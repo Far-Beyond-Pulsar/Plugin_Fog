@@ -507,7 +507,7 @@ fn the_quality_bias_scales_a_volumes_steps() {
 #[test]
 fn a_preset_is_data_its_settings_follow() {
     use helio_settings::{HostValues, Value};
-    let groups = [&RAY_FOG];
+    let groups = [&helio_settings::RENDERER, &RAY_FOG];
     let resolve = |stored: &[(&str, &str)]| {
         let stored = |_: &str, key: &str| {
             stored
