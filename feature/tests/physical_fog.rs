@@ -1757,18 +1757,26 @@ fn light_of_the_next_room_does_not_come_through_the_wall_into_the_fog() {
             .map(|walls| render_volume(&poses, false, &[row], Vec::new(), None, walls));
         // The light gathered by where a column is `depth` metres from the eye.
         let slice = |depth: f32| (128.0 * (depth / 0.5).ln() / 200.0f32.ln()) as usize;
-        let gathered = |of: &[f32], column: usize, depth: f32| of[(column * 256 + slice(depth)) * 4];
+        let gathered =
+            |of: &[f32], column: usize, depth: f32| of[(column * 256 + slice(depth)) * 4];
         for column in 0..3 {
             assert!(gathered(&open, column, 90.0) > 0.1, "nothing to keep out");
             let through = gathered(&closed, column, 90.0);
-            assert_eq!(through, 0.0, "column {column} passes beside the lamp's room");
+            assert_eq!(
+                through, 0.0,
+                "column {column} passes beside the lamp's room"
+            );
         }
         // The last column goes through the room, whose walls it meets 12 and 28
         // metres from the eye.
         assert!(gathered(&open, 3, 11.0) > 0.03);
         assert_eq!(gathered(&closed, 3, 11.0), 0.0, "before the wall");
         let between = |of| gathered(of, 3, 25.0) - gathered(of, 3, 14.0);
-        eprintln!("between the walls {} of {}", between(&closed), between(&open));
+        eprintln!(
+            "between the walls {} of {}",
+            between(&closed),
+            between(&open)
+        );
         assert!((between(&closed) / between(&open) - 1.0).abs() < 0.02);
         let behind = gathered(&closed, 3, 90.0) - gathered(&closed, 3, 32.0);
         assert_eq!(behind, 0.0, "past the far wall");
