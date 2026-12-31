@@ -241,6 +241,7 @@ impl RenderPass for FogShadowPass {
                 label: Some("Fog Shadow Rows"),
                 layout: &self.list.get_bind_group_layout(0),
                 entries: &[
+                    bind(0, ctx.camera.as_entire_binding()),
                     bind(2, local.as_entire_binding()),
                     bind(9, self.row_of.as_entire_binding()),
                 ],

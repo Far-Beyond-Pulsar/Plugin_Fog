@@ -163,7 +163,7 @@ impl Default for RayFogVolumeComponent {
             edge_falloff: row.tint[3],
             tint: [1.0; 3],
             max_distance: row.max_distance,
-            quality_bias: row.quality[0],
+            quality_bias: row.quality_bias,
             wispy: false,
             wisp_scale: row.wisp[0],
             wisp_speed: row.wisp[1],

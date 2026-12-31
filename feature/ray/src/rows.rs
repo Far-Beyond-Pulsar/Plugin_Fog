@@ -41,7 +41,10 @@ pub struct RayFogRow {
     pub tint: [f32; 4],
     pub height_falloff: f32,
     pub height: f32,
-    pub _pad: [f32; 2],
+    /// The coordinate-space slot it is in, 0 the world: a view that is in
+    /// another space does not show it (`helio_camera_sees_space`).
+    pub space: u32,
+    pub _pad: f32,
 }
 
 impl Default for RayFogRow {
@@ -58,7 +61,8 @@ impl Default for RayFogRow {
             tint: [1.0, 1.0, 1.0, 0.25],
             height_falloff: 0.2,
             height: 0.0,
-            _pad: [0.0; 2],
+            space: 0,
+            _pad: 0.0,
         }
     }
 }
@@ -87,8 +91,11 @@ pub struct RayFogVolumeRow {
     pub drift: [f32; 4],
     /// Half extents (m) and the wisp detail (w).
     pub extent: [f32; 4],
-    /// The quality bias (x: multiplies the volume's steps, 0 is 1); yzw unused.
-    pub quality: [f32; 4],
+    /// Multiplies the volume's steps (0 is 1).
+    pub quality_bias: f32,
+    /// The coordinate-space slot it is in, as [`RayFogRow::space`].
+    pub space: u32,
+    pub _pad: [f32; 2],
 }
 
 impl Default for RayFogVolumeRow {
@@ -111,7 +118,9 @@ impl Default for RayFogVolumeRow {
             wisp: [1.2, 0.4, 5.0, 0.6],
             drift: [0.0, 0.2, 0.0, 1.0],
             extent: [1.0, 1.0, 1.0, 0.35],
-            quality: [1.0, 0.0, 0.0, 0.0],
+            quality_bias: 1.0,
+            space: 0,
+            _pad: [0.0; 2],
         }
     }
 }

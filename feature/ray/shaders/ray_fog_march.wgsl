@@ -118,7 +118,8 @@ struct GlobalRow {
     tint: vec4<f32>,
     height_falloff: f32,
     height: f32,
-    _p0: f32,
+    // The coordinate-space slot it is in (0: the world).
+    space: u32,
     _p1: f32,
 }
 
@@ -142,8 +143,12 @@ struct VolumeRow {
     drift: vec4<f32>,
     // half extents in metres, w the detail.
     extent: vec4<f32>,
-    // x: the quality bias (0 is 1).
-    quality: vec4<f32>,
+    // Multiplies its steps (0 is 1).
+    quality_bias: f32,
+    // The coordinate-space slot it is in (0: the world).
+    space: u32,
+    _p0: f32,
+    _p1: f32,
 }
 
 struct Resolved {
@@ -217,7 +222,7 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         for (var i = 0u; i < MAX_GLOBAL_ROWS; i++) {
             if i >= rows { break; }
             let r = global_rows[i];
-            if r.is_active == 0u { continue; }
+            if r.is_active == 0u || !helio_camera_sees_space(cameras[0], r.space) { continue; }
             if r.view_id == g.view_id && exact == NONE { exact = i; }
             if r.view_id == 0xffffffffu && fallback == NONE { fallback = i; }
         }
@@ -236,7 +241,7 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
         for (var i = 0u; i < MAX_LIGHT_SCAN; i++) {
             if i >= scan { break; }
             let l = lights[i];
-            if light_is_sun(l) && l.god_rays_enabled != 0u {
+            if light_is_sun(l) && l.god_rays_enabled != 0u && helio_camera_sees_space(cameras[0], light_space(l)) {
                 if suns == 0u { a = i; } else if suns == 1u { b = i; } else { dropped++; }
                 suns++;
             }
@@ -263,7 +268,7 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
                 if i >= scan { break; }
                 let l = lights[i];
                 let local = l.light_type == LIGHT_POINT || l.light_type == LIGHT_SPOT;
-                if local && l.god_rays_enabled != 0u && l.color_intensity.w > 0.0
+                if local && helio_camera_sees_space(cameras[0], light_space(l)) && l.god_rays_enabled != 0u && l.color_intensity.w > 0.0
                     && distance(l.position_range.xyz, sphere.xyz) <= l.position_range.w + sphere.w {
                     if count < MAX_VOLUME_LIGHTS {
                         resolved.vol_lights[v * MAX_VOLUME_LIGHTS + count] = i;
@@ -314,7 +319,7 @@ fn pick_volumes() {
     let rows = min(arrayLength(&volume_rows), MAX_SCENE_VOLUMES);
     for (var r = 0u; r < MAX_SCENE_VOLUMES; r++) {
         if r >= rows { break; }
-        if volume_rows[r].enabled == 0u { continue; }
+        if volume_rows[r].enabled == 0u || !helio_camera_sees_space(cameras[0], volume_rows[r].space) { continue; }
         let row = volume_rows[r];
         let sphere = volume_sphere(row);
         if !sphere_in_view(sphere) { continue; }
@@ -873,7 +878,7 @@ fn march_pixel(px: vec2<u32>) {
         med.use_local = row.lights != LIGHTS_SUN_ONLY && g.local_lights != 0u;
         med.shaft_cap = shaft_cap;
         med.blown = frame_wind.blown;
-        integrate(med, lo[j], hi[j], volume_steps(vol_steps, row.quality.x), fract(jitter + 0.37 * f32(j + 1u)));
+        integrate(med, lo[j], hi[j], volume_steps(vol_steps, row.quality_bias), fract(jitter + 0.37 * f32(j + 1u)));
         volumes_here++;
     }
 

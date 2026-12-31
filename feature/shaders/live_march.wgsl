@@ -39,7 +39,7 @@ fn live_in_froxel(gid: vec3<u32>, dims: vec3<u32>, rays: array<vec4<f32>, 4>, p:
     let places = clamp(u32(ceil((far - near) / LIVE_LOOK)), 1u, 8u) + 1u;
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
-        if v.grid == 0u || !local_medium_active(v) { continue; }
+        if v.grid == 0u || !local_medium_active(v, media_list.view_space) { continue; }
         if any(p < v.bounds_min.xyz - radius) || any(p > v.bounds_max.xyz + radius) { continue; }
         let albedo = clamp(v.medium.albedo, vec3<f32>(0), vec3<f32>(1));
         let g = finite_clamp(v.medium.anisotropy, -0.95, 0.95);
@@ -209,7 +209,7 @@ fn cs_march(
     for (var i = lid; i < media; i += 64u) {
         let row = local_index(i);
         let v = local_media[row];
-        if v.grid == 0u || !local_medium_active(v) { continue; }
+        if v.grid == 0u || !local_medium_active(v, media_list.view_space) { continue; }
         let middle = 0.5 * (v.bounds_min.xyz + v.bounds_max.xyz) - eye;
         let radius = 0.5 * distance(v.bounds_min.xyz, v.bounds_max.xyz);
         let along = dot(middle, axis);

@@ -505,7 +505,14 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
     global_bytes[3] = 0.1f32.to_bits();
     global_bytes[8..12].copy_from_slice(&[192, 108, 128, 1]);
     let globals = buffer(&device, bytemuck::cast_slice(&global_bytes), uniform);
-    let lights = buffer(&device, &[0; helio_light_api::GPU_LIGHT_BYTES], storage);
+    // One light of the world and one of the space 3.
+    let mut room_light = point_light(1.0);
+    room_light[15] = 3 << 23;
+    let lights = buffer(
+        &device,
+        bytemuck::cast_slice(&[point_light(1.0), room_light]),
+        storage,
+    );
     let indices = buffer(&device, &[0; 1920], storage);
     let indirect = buffer(&device, &[0; 40], storage);
     let resolved = buffer(&device, &[0; 64], storage);
@@ -641,6 +648,44 @@ fn native_media_world_space_overlap_transmittance_quality_edits_and_tombstones()
         96.0,
         "removed settings restore the default tier"
     );
+
+    // A view takes the media and the lights of its own space, and one of every
+    // space (0) all media, lit by the world's lights.
+    let medium = |space, extinction| helio_pass_volumetric_fog::GlobalFogRow {
+        extinction,
+        space,
+        ..Default::default()
+    };
+    let spaced = [world.spawn(), world.spawn(), world.spawn()];
+    world.insert(spaced[0], GlobalFogComponent::from(medium(0, 0.1)));
+    world.insert(spaced[1], GlobalFogComponent::from(medium(3, 0.4)));
+    let boxed = helio_pass_volumetric_fog::LocalFogVolumeRow::new(
+        [-2., -2., -12.],
+        [2., 2., -8.],
+        medium(3, 0.8),
+    );
+    world.insert(spaced[2], LocalFogVolumeComponent::from(boxed));
+    for (space, extinction, light) in [
+        (None, 1.3, Some(0)),
+        (Some(0), 0.1, Some(0)),
+        (Some(3), 1.2, Some(1)),
+        (Some(5), 0.0, None),
+    ] {
+        let camera = scene.data.with_coordinate_space(space);
+        queue.write_buffer(&scene.camera, 0, bytemuck::cast_slice(&[camera; 2]));
+        let v = sample(&world).0;
+        near(v[3], extinction, 1e-6);
+        assert_eq!(v[14] != 0.0, extinction > 0.0, "{space:?}");
+        // `ActiveMedia::light_count` and the first of its lights.
+        let list = read(&device, &queue, &indices);
+        let list: &[u32] = bytemuck::cast_slice(&list);
+        let lit_by = (list[1] == 1).then_some(list[32 + 128]);
+        assert_eq!(lit_by, light, "{space:?}");
+    }
+    queue.write_buffer(&scene.camera, 0, bytemuck::cast_slice(&[scene.data; 2]));
+    for entity in spaced {
+        world.despawn(entity);
+    }
     for _ in 0..66 {
         let entity = world.spawn();
         world.insert(

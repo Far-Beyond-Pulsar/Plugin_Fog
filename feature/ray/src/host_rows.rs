@@ -34,10 +34,12 @@ pub struct RayFogComponent {
     #[gpu]
     pub height: f32,
     #[gpu]
-    pub _pad: [f32; 2],
+    pub space: u32,
+    #[gpu]
+    pub _pad: f32,
 }
 
-same_layout!(RayFogComponent, crate::RayFogRow, crate::RAY_FOG_GLOBAL_ROWS, "ray_fog_global"; active, view_id, enabled, steps, density, anisotropy, intensity, max_distance, tint, height_falloff, height, _pad);
+same_layout!(RayFogComponent, crate::RayFogRow, crate::RAY_FOG_GLOBAL_ROWS, "ray_fog_global"; active, view_id, enabled, steps, density, anisotropy, intensity, max_distance, tint, height_falloff, height, space, _pad);
 
 /// A local ray fog volume, already placed (`RayFogVolumeRow`).
 #[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
@@ -71,10 +73,14 @@ pub struct RayFogVolumeComponent {
     #[gpu]
     pub extent: [f32; 4],
     #[gpu]
-    pub quality: [f32; 4],
+    pub quality_bias: f32,
+    #[gpu]
+    pub space: u32,
+    #[gpu]
+    pub _pad: [f32; 2],
 }
 
-same_layout!(RayFogVolumeComponent, crate::RayFogVolumeRow, crate::RAY_FOG_VOLUME_ROWS, "ray_fog_volumes"; inv, enabled, shape, mode, lights, density, anisotropy, intensity, max_distance, tint, wisp, drift, extent, quality);
+same_layout!(RayFogVolumeComponent, crate::RayFogVolumeRow, crate::RAY_FOG_VOLUME_ROWS, "ray_fog_volumes"; inv, enabled, shape, mode, lights, density, anisotropy, intensity, max_distance, tint, wisp, drift, extent, quality_bias, space, _pad);
 
 impl Default for RayFogComponent {
     fn default() -> Self {

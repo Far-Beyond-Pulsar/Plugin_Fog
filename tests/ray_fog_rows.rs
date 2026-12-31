@@ -253,7 +253,7 @@ fn ray_fog_rows_follow_the_authored_components() {
     let rows = join.read::<Volume>(&out, "ray_fog_volumes");
     assert_eq!(rows.len(), helio_pass_ray_fog::MAX_SCENE_VOLUMES as usize);
     assert_eq!(rows.iter().filter(|row| row.enabled != 0).count(), 101);
-    assert_eq!(rows.iter().filter(|row| row.quality[0] == 2.0).count(), 100);
+    assert_eq!(rows.iter().filter(|row| row.quality_bias == 2.0).count(), 100);
 
     // Removed: nothing left.
     attachments::detach(&mut scene.world, volume);

@@ -302,12 +302,12 @@ fn density_sum(p: vec3<f32>) -> f32 {
     var sum = 0.0;
     for (var i = 0u; i < arrayLength(&global_media); i++) {
         let m = global_media[i];
-        if !world_medium_active(m) { continue; }
+        if !world_medium_active(m, scene_ray_space(rays[0])) { continue; }
         sum += density_at(p, world_config(medium_here(m, weather_here(p))), m.planet);
     }
     for (var i = 0u; i < arrayLength(&local_media); i++) {
         let v = local_media[i];
-        if local_medium_active(v) { sum += local_density(p, v); }
+        if local_medium_active(v, scene_ray_space(rays[0])) { sum += local_density(p, v); }
     }
     return sum;
 }
@@ -344,13 +344,22 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         reach: f32,
         nearest: bool,
     ) -> Met {
-        trace_in(None, globals, locals, live, origin, dir, reach, nearest)
+        trace_in(
+            (None, stream::SPACE_ANY),
+            globals,
+            locals,
+            live,
+            origin,
+            dir,
+            reach,
+            nearest,
+        )
     }
 
-    /// [`trace`], in this weather.
+    /// [`trace`], in this weather and by rays of this space.
     #[allow(clippy::too_many_arguments)] // A test's scene, a row of them.
     fn trace_in(
-        weather: Option<&WeatherRound>,
+        (weather, space): (Option<&WeatherRound>, u32),
         globals: &[GlobalFogRow],
         locals: &[LocalFogVolumeRow],
         live: &[crate::PlacedMedium],
@@ -393,7 +402,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
                 // Every ray its own bits: they are what seeds its draws.
                 let off = (across * (i % 256) as f32 + up * (i / 256) as f32) * 1e-6;
                 let dir = if i == 0 { dir } else { (dir + off).normalize() };
-                SceneRay::new(origin, reach, dir.to_array(), 0)
+                SceneRay::new(origin, reach, dir.to_array(), 0).in_space(space)
             })
             .collect();
         let storage = |bytes: &[u8]| {
@@ -508,6 +517,43 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
 
+    /// A ray meets the media of its own space, and one of any space all.
+    #[test]
+    fn a_ray_meets_the_media_of_its_space() {
+        let medium = |space, extinction| GlobalFogRow {
+            space,
+            ..fog(fog_mode::UNIFORM, extinction, 0.0)
+        };
+        let globals = [medium(0, 0.1), medium(3, 0.2)];
+        let boxed = LocalFogVolumeRow::new([-50.0; 3], [50.0; 3], medium(3, 0.3));
+        for (space, extinction) in [
+            (stream::SPACE_ANY, 0.6),
+            (stream::space_of_slot(0), 0.1),
+            (stream::space_of_slot(3), 0.5),
+            (stream::space_of_slot(5), 0.0),
+        ] {
+            for nearest in [true, false] {
+                let scene = (&globals, [boxed]);
+                let met = trace_in(
+                    (None, space),
+                    scene.0,
+                    &scene.1,
+                    &[],
+                    [0.0; 3],
+                    [0.0, 0.0, -1.0],
+                    5.0,
+                    nearest,
+                );
+                let through = (-5.0f32 * extinction).exp();
+                assert!(
+                    (met.through - through).abs() < 0.01,
+                    "{space}: {} {through}",
+                    met.through
+                );
+            }
+        }
+    }
+
     /// A storm that begins 1 km ahead and is all there 1 km further on, and mist
     /// in a valley that is 60 m under the hills.
     #[test]
@@ -546,7 +592,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         };
         let ahead = [1.0, 0.0, 0.0];
         let see = |rows: &[GlobalFogRow], from: [f32; 3], reach| {
-            let met = trace_in(Some(&weather), rows, &[], &[], from, ahead, reach, true);
+            let met = trace_in((Some(&weather), stream::SPACE_ANY), rows, &[], &[], from, ahead, reach, true);
             let off = (met.through - met.expected).abs();
             assert!(off < 0.01, "{} {}", met.through, met.expected);
             met.expected

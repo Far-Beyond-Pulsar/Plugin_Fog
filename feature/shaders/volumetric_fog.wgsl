@@ -75,7 +75,9 @@ struct RenderSettings {
     light_samples: u32, history_epoch: u32, ambient_off: u32, single_scattering: u32,
 }
 struct ActiveMedia {
-    _reserved_header: u32,
+    // The space the view is in: 0 every one, else its slot plus one
+    // (`Camera.view_info.w`). Media and lights of others are not in its fog.
+    view_space: u32,
     light_count: u32,
     previous_range: f32,
     history_compatible: u32,
@@ -145,7 +147,7 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
     // left. The grid range grows to hold every active volume.
     let camera = cameras[0].position_near.xyz;
     for (var i = lid; i < arrayLength(&local_media); i += SCAN_THREADS) {
-        if local_medium_active(local_media[i]) {
+        if local_medium_active(local_media[i], cameras[0].view_info.w) {
             atomicMax(&wg_media_far, bitcast<u32>(farthest_corner_distance(camera, local_media[i].bounds_min.xyz, local_media[i].bounds_max.xyz)));
         }
     }
@@ -167,6 +169,7 @@ fn cs_resolve(@builtin(local_invocation_index) lid: u32) {
     var epoch = 0u;
     // The volumetric settings' range when a row selects one, else 1 km.
     var range = 1000.0;
+    media_list.view_space = cameras[0].view_info.w;
     media_list.render_enabled = fog_globals.enabled;
     media_list.temporal_blend = finite_clamp(fog_globals.temporal_blend, 0.01, 1.0);
     media_list.history_rejection = 0.8;
@@ -253,8 +256,9 @@ fn medium_hash_of(seed: u32, m: WorldMedium) -> u32 {
     return hash_vector(h, vec4<f32>(m.emission, 0.0));
 }
 
+// A light of the view's own space: the world's for a view of every space.
 fn primary_scattering_light(light: GpuLight) -> bool {
-    return light_space(light) == 0u && light.god_rays_enabled != 0u && light_active(light);
+    return light_space(light) == max(media_list.view_space, 1u) - 1u && light.god_rays_enabled != 0u && light_active(light);
 }
 
 // Parallel compaction of live rows, then a rank sort so the compact lists are
@@ -271,14 +275,14 @@ fn cs_classify(@builtin(local_invocation_index) lid: u32) {
     }
     workgroupBarrier();
     for (var i = lid; i < arrayLength(&global_media); i += SCAN_THREADS) {
-        if global_media[i].enabled != 0u && world_medium_active(global_media[i]) {
+        if global_media[i].enabled != 0u && world_medium_active(global_media[i], media_list.view_space) {
             atomicAdd(&wg_light_hash, medium_hash_of(hash_word(0x9e3779b9u, i), global_media[i]));
             let slot = atomicAdd(&wg_global_count, 1u);
             if slot < 64u { wg_global_rows[slot] = i; }
         }
     }
     for (var i = lid; i < arrayLength(&local_media); i += SCAN_THREADS) {
-        if local_media[i].medium.enabled != 0u && local_medium_active(local_media[i]) {
+        if local_media[i].medium.enabled != 0u && local_medium_active(local_media[i], media_list.view_space) {
             let bounds = hash_vector(hash_vector(hash_word(0x85ebca6bu, i), local_media[i].bounds_min),
                 local_media[i].bounds_max);
             let shape = hash_word(hash_word(bounds, bitcast<u32>(local_media[i].edge_fade)), local_media[i].grid);
@@ -496,12 +500,12 @@ fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     let here = weather_reaching(p);
     for (var i = 0u; i < global_count(); i++) {
         let config = medium_here(global_media[global_index(i)], here);
-        if world_medium_active(config) { m = add_world_medium(m, config, p, 1.0); }
+        if world_medium_active(config, media_list.view_space) { m = add_world_medium(m, config, p, 1.0); }
     }
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
         // Those given at points have their own march (live_march.wgsl).
-        if v.grid != 0u || !local_medium_active(v) { continue; }
+        if v.grid != 0u || !local_medium_active(v, media_list.view_space) { continue; }
         let shape = local_shape(p, v);
         m = add_world_medium(m, v.medium, p, shape);
     }
@@ -552,7 +556,7 @@ fn local_media_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) ->
     live_left = 0.0;
     for (var i = 0u; i < local_count(); i++) {
         let v = local_media[local_index(i)];
-        if !local_medium_active(v) { continue; }
+        if !local_medium_active(v, media_list.view_space) { continue; }
         let segment = local_span(v, p, dir, distance);
         let length = segment.y - segment.x;
         if length <= 0.0 { continue; }
@@ -584,7 +588,7 @@ fn weather_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
         let here = weather_here(select(p + dir * (0.5 * (begins + ends)), p, part == 0u));
         for (var i = 0u; i < global_count(); i++) {
             let m = global_media[global_index(i)];
-            if m.map == 0u || !world_medium_active(m) { continue; }
+            if m.map == 0u || !world_medium_active(m, media_list.view_space) { continue; }
             tau += global_optical_depth(world_config(medium_here(m, here)), m.planet, from_here, dir, ends - begins, 1u);
         }
         begins = ends;
@@ -601,7 +605,7 @@ fn medium_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32, from_su
     if steps == 0u { return 0.0; }
     for (var i = 0u; i < global_count(); i++) {
         let m = global_media[global_index(i)];
-        if m.map == 0u && world_medium_active(m) { tau += global_optical_depth(world_config(m), m.planet, p, dir, distance, steps); }
+        if m.map == 0u && world_medium_active(m, media_list.view_space) { tau += global_optical_depth(world_config(m), m.planet, p, dir, distance, steps); }
     }
     tau += weather_depth(p, dir, select(distance, max(distance, weather_frame.reach), from_sun));
     return min(tau, 80.0);
@@ -850,7 +854,7 @@ fn look_around(p: vec3<f32>, albedo: vec3<f32>, g: f32, ray_dir: vec3<f32>) {
     let here = weather_reaching(p);
     for (var i = 0u; i < global_count(); i++) {
         let m = medium_here(global_media[global_index(i)], here);
-        if !world_medium_active(m) { continue; }
+        if !world_medium_active(m, media_list.view_space) { continue; }
         let config = world_config(m);
         // A medium with no top has no outside: the even light is what it holds.
         let has_top = config.fog_mode != FOG_MODE_UNIFORM && config.fog_height_falloff > 0.0;

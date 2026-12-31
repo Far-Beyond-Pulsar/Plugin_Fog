@@ -501,7 +501,7 @@ fn the_quality_bias_scales_a_volumes_steps() {
     assert_eq!(volume_steps(16, 2.0), MAX_STEPS);
     assert_eq!(volume_steps(16, 9.0), MAX_STEPS);
     assert_eq!(volume_steps(16, 0.01), 8);
-    assert!(MARCH_SHADER.contains("volume_steps(vol_steps, row.quality.x)"));
+    assert!(MARCH_SHADER.contains("volume_steps(vol_steps, row.quality_bias)"));
 }
 
 #[test]
