@@ -117,7 +117,9 @@ pub struct RayFogVolumeComponent {
     pub edge_falloff: f32,
     #[property(category = "Volume")]
     pub tint: [f32; 3],
-    #[property(min = 5.0, max = 500.0, step = 1.0, category = "Volume")]
+    /// How far from the camera the volume is marched, in metres; 0 is as far as
+    /// the project setting.
+    #[property(min = 0.0, max = 500.0, step = 1.0, category = "Volume")]
     pub max_distance: f32,
     /// Multiplies the steps marched through this volume: below 1 cheaper,
     /// above 1 finer.
