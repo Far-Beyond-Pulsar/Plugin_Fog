@@ -18,6 +18,7 @@ name = "ray_fog_probe"
 path = "ray_fog_probe.rs"
 
 [dependencies]
+example_scene = { workspace = true }
 helio-light-host = { workspace = true }
 helio-light-api = { workspace = true }
 helio-mesh-host = { workspace = true }
