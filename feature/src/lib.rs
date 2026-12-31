@@ -60,6 +60,8 @@ pub mod weather;
 #[cfg(feature = "gpu")]
 pub use settings::{FogSettings, FOG};
 #[cfg(feature = "gpu")]
+pub mod haze;
+#[cfg(feature = "gpu")]
 pub mod rays;
 #[cfg(feature = "gpu")]
 pub mod scene_rows;

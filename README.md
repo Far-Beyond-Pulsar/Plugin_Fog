@@ -38,6 +38,11 @@ drawn, its settings and its editor UI. The engine and Helio do not know it by na
   how much it stops, so the ground, the water, other media and what rays meet are under its smoke, out to 256 m from
   the camera. The froxels march it toward the sun themselves, and take from that map only what is in front of it. A
   local volume that is not simulated casts none.
+- **The ground under haze** (`feature/src/haze.rs`): global media with a top (height fog, the weather's dust, rain, snow
+  and mist) dim the sun for the surfaces under them as they do for the fog itself. One workgroup a frame says what is
+  left of the sun at 129 heights, straight or scattered, and whatever the sun lights reads its own height. Haze whose
+  optical depth straight up is under 0.5 changes nothing, and from 2 on it is all there. It goes by the media over the
+  camera, and needs an atmosphere in the level.
 - **The weather** (`fog_component::weather`): where a sky simulates one (`pulsar_air::weather`), the global fog follows
   it. Damp air at the eye thickens the authored haze. Dust, rain, snow and mist are up to four more global media, on
   objects that are never saved, and differ from place to place: `component/src/maps.rs` keeps two maps round the eye, of

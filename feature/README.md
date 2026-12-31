@@ -106,6 +106,18 @@ Where two cubes of blocks meet, each has half of the medium in an edge a thousan
 every reader asks for it the same way (`local_span`, `grid_density`): a ray along that plane meets the smoke once,
 whichever side rounding puts it.
 
+## The ground under the global media
+
+`src/haze.rs` and `shaders/fog_haze.wgsl` write the haze of the same frame: the share of the sun that the global media
+leave, by channel, at 129 heights, closest around where the layer begins that thins the fastest. It is the light that
+reaches level ground straight or scattered (`sun_haze_share`, a delta-Eddington two-stream), of the optical depth that
+the froxels take too: as far toward the sun as `light_max_distance`, and as far as the weather is known for the
+weather's media. Under an optical depth of 0.5 straight up the share is 1, and from there to 2 it goes over to the
+two-stream's without a step. It is one workgroup, whatever the picture's size, and none in a frame without a global
+medium. The froxels never read it, so the fog is not dimmed twice. Uniform media have no top and are left out, and a
+view's own `enabled=0` row does not switch it off (the setting **Volumetric Fog** does).
+`tests/haze.rs` compares it with a path tracer.
+
 ## Rays that meet the fog
 
 `rays::tracer` is the fog's medium tracer on the frame's ray streams
