@@ -12,7 +12,6 @@
 //! `DEBUG` = a debug mode (400..404), `FRAMES` (default 30).
 #![allow(clippy::too_many_arguments)]
 
-#[allow(dead_code)]
 mod common;
 
 use common::*;
@@ -297,7 +296,7 @@ fn main() {
     let mut passes: Vec<(&str, f32)> = snapshot
         .passes
         .iter()
-        .filter_map(|p| p.gpu_ms.map(|ms| (p.name, ms as f32)))
+        .filter_map(|p| p.gpu_ms.map(|ms| (p.name, ms)))
         .collect();
     let ray: f32 = passes
         .iter()

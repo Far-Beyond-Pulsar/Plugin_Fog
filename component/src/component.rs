@@ -9,20 +9,15 @@ use pulsar_reflection::Reflectable;
 use serde::{Deserialize, Serialize};
 
 /// How a medium's density varies through it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
 pub enum FogMode {
     /// Constant density everywhere inside the medium.
+    #[default]
     Uniform,
     /// Density decays exponentially with height above the medium's base.
     HeightBased,
     /// Animated world-space billows with height falloff.
     Smoke,
-}
-
-impl Default for FogMode {
-    fn default() -> Self {
-        Self::Uniform
-    }
 }
 
 #[engine_class(no_register, clone, debug, serialize, deserialize)]

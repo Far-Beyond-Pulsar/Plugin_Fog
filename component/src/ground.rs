@@ -73,7 +73,7 @@ pub fn haze_on_ground(
 }
 
 #[pulsar_scenedb::component_methods]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 impl GlobalFogComponent {
     /// Sit on the ground of the object it is on: `sphere` (else flat) of
     /// `planet_radius_m`, with `air` (`Custom`, `None`, `Thin`,

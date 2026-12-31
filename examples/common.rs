@@ -6,7 +6,6 @@ use glam::{Mat4, Vec3};
 use helio::{Renderer, RendererBuilder, RendererConfig, SceneDbHandle};
 use helio_light_api::{GpuLight, LightType};
 use helio_light_host::LightComponent;
-#[allow(unused_imports)]
 use helio_mats::host_rows::MaterialComponent;
 use helio_mesh_api::{MeshUpload, PackedVertex};
 use helio_mesh_host::{MeshComponent, StaticObjectComponent};
@@ -52,55 +51,37 @@ pub fn new_scene_db_with_gpu_mirror_and(
     };
     let mut gpu_store = pulsar_scenedb::gpu::SceneGpuStore::new(&ctx, gpu_cfg);
     helio_pass_sky::host_rows::AtmosphereComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4,
-        device,
+        &gpu_store, 4, device,
     );
-    helio_mesh_host::MeshComponent::register_gpu_columns_growable(&mut gpu_store, 4096, device);
+    helio_mesh_host::MeshComponent::register_gpu_columns_growable(&gpu_store, 4096, device);
     helio_mats::host_rows::MaterialComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4096,
-        device,
+        &gpu_store, 4096, device,
     );
-    helio_mesh_host::StaticObjectComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4096,
-        device,
-    );
+    helio_mesh_host::StaticObjectComponent::register_gpu_columns_growable(&gpu_store, 4096, device);
     helio_light_host::LightComponent::register_gpu_columns_growable(
-        &mut gpu_store,
+        &gpu_store,
         helio_light_api::MAX_LIGHTS,
         device,
     );
     helio_pass_post_volumes::host_rows::CameraPostProcessComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4096,
-        device,
+        &gpu_store, 4096, device,
     );
     helio_pass_volumetric_fog::host_rows::GlobalFogComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4096,
-        device,
+        &gpu_store, 4096, device,
     );
     helio_pass_volumetric_fog::host_rows::LocalFogVolumeComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        4096,
-        device,
+        &gpu_store, 4096, device,
     );
     helio_pass_volumetric_fog::host_rows::VolumetricFogSettingsComponent::register_gpu_columns_growable(
-        &mut gpu_store,
+        &gpu_store,
         4096,
         device,
     );
     helio_pass_ray_fog::host_rows::RayFogComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        64,
-        device,
+        &gpu_store, 64, device,
     );
     helio_pass_ray_fog::host_rows::RayFogVolumeComponent::register_gpu_columns_growable(
-        &mut gpu_store,
-        64,
-        device,
+        &gpu_store, 64, device,
     );
     register_extra(&mut gpu_store);
     let gpu_store = Arc::new(gpu_store);
@@ -400,7 +381,7 @@ pub const SHADOW_BASES: [u32; 5] = [0, 6, 12, 18, 24];
 /// wherever geometry blocks it. Scattering gain 1, full volumetric shadow.
 pub fn volumetric_light(mut light: GpuLight, shadow_base: u32) -> GpuLight {
     debug_assert!(
-        shadow_base % 6 == 0,
+        shadow_base.is_multiple_of(6),
         "shadow bases are caster slots of 6 layers"
     );
     light.shadow_index = shadow_base;
