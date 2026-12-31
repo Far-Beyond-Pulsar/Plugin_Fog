@@ -284,10 +284,11 @@ fn march_with(
     let atlas = gpu
         .texture([side, side, 1], wgpu::TextureFormat::Depth32Float, binding)
         .create_view(&array);
-    // `SunTransmittanceFrame`, 44 floats: the high part alone, along a sun straight
+    // `SunTransmittanceFrame`: the high part alone, along a sun straight
     // overhead, its two cascades a texel each and wider than the march. A high
     // texel's w is an optical depth taken at any depth.
-    let mut transmittance = [0.0_f32; 44];
+    let mut transmittance =
+        [0.0_f32; helio_frame_api::lighting::sun_transmittance::FRAME_BYTES as usize / 4];
     transmittance[0..4].copy_from_slice(&[1.0, 0.0, 0.0, 1.0]);
     transmittance[4..8].copy_from_slice(&[0.0, 0.0, 1.0, 0.0]);
     transmittance[8..12].copy_from_slice(&[0.0, -1.0, 0.0, 1.0]);

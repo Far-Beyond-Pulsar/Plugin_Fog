@@ -366,7 +366,7 @@ const CLOUDS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snipp
 );
 const NO_CLOUDS_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::shader::ShaderSnippet::new(
     "//!use ray_fog_sun_clouds",
-    "fn sun_clouds(toward: vec3<f32>, p: vec3<f32>) -> f32 { return 1.0; }\n",
+    "fn sun_clouds(toward: vec3<f32>, p: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }\n",
 );
 
 /// The march with its light traced ([`RayFogPass::march_rt_snippets`]): the one

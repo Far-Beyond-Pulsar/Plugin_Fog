@@ -169,47 +169,6 @@ const SMOKE_RISE: vec3<f32> = vec3<f32>(0.0, 1.0, 0.0);
 /// The velocity of the smoke's billows, for whoever looks up where they were.
 fn smoke_velocity() -> vec3<f32> { return SMOKE_RISE + fog_globals.wind.xyz; }
 
-// Stable (1-exp(-tau))/sigma_t, including the exact vacuum limit. The series
-// avoids cancellation for thin media without suppressing their scattering.
-fn segment_integral(sigma_t: f32, length: f32) -> f32 {
-    let tau = sigma_t * length;
-    if tau < 0.01 { return length * (1.0 - tau * 0.5 + tau * tau / 6.0 - tau * tau * tau / 24.0); }
-    return (1.0 - exp(-tau)) / sigma_t;
-}
-
-// The optical depth of a global medium from `p` along `dir`: `steps` samples
-// where it has no closed form.
-fn global_optical_depth(config: FogUniforms, planet: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) -> f32 {
-    if config.fog_mode == 0u { return max(config.fog_density, 0.0) * distance; }
-    var count = steps;
-    var ahead = dir;
-    if config.fog_mode != 2u {
-        // Integrate the exponential height profile analytically. Order the
-        // endpoints by height so the exponent never grows or overflows. Over
-        // a planet, in the plane tangent at `p` (light segments are far
-        // shorter than the planet's radius).
-        let rise = dot(dir, medium_up(p, planet));
-        let slope = abs(rise);
-        if slope >= 1e-8 {
-            let height = medium_height(p, planet);
-            let low = min(height, height + rise * distance);
-            let below = clamp((config.fog_height - low) / slope, 0.0, distance);
-            let falloff = max(config.fog_height_falloff, 0.0);
-            let start = exp(-max(low + below * slope - config.fog_height, 0.0) * falloff);
-            return max(config.fog_density, 0.0) * (below + start * segment_integral(falloff * slope, distance - below));
-        }
-        // A level way: the density at `p` all along it.
-        count = 1u;
-        ahead = vec3<f32>(0.0);
-    }
-    let step = distance / f32(count);
-    var tau = 0.0;
-    for (var i = 0u; i < count; i++) {
-        tau += density_at(p + ahead * ((f32(i) + 0.5) * step), config, planet) * step;
-    }
-    return tau;
-}
-
 // ── Media given at points ───────────────────────────────────────────────────
 
 // `GpuGrid` (grids.rs): from the frame's space to blocks of the grid, and the
