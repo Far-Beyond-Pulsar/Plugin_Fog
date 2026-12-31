@@ -106,18 +106,10 @@ pub static FOG: Group = Group {
 };
 
 /// Volumetric fog's settings in a graph build ([`FOG`] describes them).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct FogSettings {
     /// The settings of every view without a row of its own.
     pub row: VolumetricFogSettingsRow,
-}
-
-impl Default for FogSettings {
-    fn default() -> Self {
-        Self {
-            row: VolumetricFogSettingsRow::default(),
-        }
-    }
 }
 
 impl FogSettings {

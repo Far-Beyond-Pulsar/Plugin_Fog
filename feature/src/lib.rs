@@ -893,7 +893,7 @@ impl VolumetricFogPass {
             immediate_size: 0,
         });
         let resolve_pipeline = helio_core::shader::create_compute_pipeline_deferred(
-            &device,
+            device,
             wgpu::ComputePipelineDescriptor {
                 label: Some("Fog SceneDB Resolve"),
                 layout: Some(&resolve_pl),
@@ -904,7 +904,7 @@ impl VolumetricFogPass {
             },
         );
         let cull_pipeline = helio_core::shader::create_compute_pipeline_deferred(
-            &device,
+            device,
             wgpu::ComputePipelineDescriptor {
                 label: Some("Fog Cluster Lights"),
                 layout: Some(&cull_pl),
@@ -915,7 +915,7 @@ impl VolumetricFogPass {
             },
         );
         let classify_pipeline = helio_core::shader::create_compute_pipeline_deferred(
-            &device,
+            device,
             wgpu::ComputePipelineDescriptor {
                 label: Some("Volumetric Fog Classify"),
                 layout: Some(&classify_pl),
@@ -926,7 +926,7 @@ impl VolumetricFogPass {
             },
         );
         let inject_pipeline = helio_core::shader::create_compute_pipeline_deferred(
-            &device,
+            device,
             wgpu::ComputePipelineDescriptor {
                 label: Some("Volumetric Fog Inject"),
                 layout: Some(&inject_pl),
@@ -937,7 +937,7 @@ impl VolumetricFogPass {
             },
         );
         let integrate_pipeline = helio_core::shader::create_compute_pipeline_deferred(
-            &device,
+            device,
             wgpu::ComputePipelineDescriptor {
                 label: Some("Volumetric Fog Integrate"),
                 layout: Some(&integrate_pl),
