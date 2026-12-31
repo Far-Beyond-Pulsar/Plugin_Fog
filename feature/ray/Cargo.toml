@@ -44,5 +44,8 @@ pulsar_scenedb = { workspace = true }
 glam = { workspace = true }
 
 [dev-dependencies]
-naga = { version = "31", features = ["wgsl-in"] }
-pollster = "0.4"
+naga = { workspace = true, features = ["wgsl-in"] }
+pollster = { workspace = true }
+
+[lints]
+workspace = true

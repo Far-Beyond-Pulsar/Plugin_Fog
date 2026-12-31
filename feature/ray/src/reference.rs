@@ -118,7 +118,7 @@ pub fn equiangular(t0: f32, t1: f32, tc: f32, h: f32, u: f32, n: u32) -> (f32, f
 /// The part of `[t0, t1]` of the ray that a point or spot light reaches
 /// (`lit_interval`): inside its range and, when `outer_cos` is positive (a spot),
 /// the cone about unit `axis`. `None` when it reaches none of it.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn lit_interval(
     position: Vec3,
     range: f32,
