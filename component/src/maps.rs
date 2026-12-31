@@ -2,7 +2,7 @@
 //! air over it ([`crate::weather`]): [`SIDE`] points along each side
 //! ([`pulsar_solids::map`]).
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 
 use glam::{DQuat, DVec3, Vec4};
 use helio_pass_volumetric_fog::weather::{MapPlace, Points, SIDE};
@@ -65,6 +65,8 @@ const AGAIN: f64 = 4.0;
 pub struct GroundMap {
     pub ground: Option<Ground>,
     next: Option<Coming>,
+    /// The grid whose job ended without an answer: not asked for again.
+    lost: Option<Grid>,
     /// Seconds since the last one was there, or was given up.
     rests: Option<f64>,
 }
@@ -78,14 +80,19 @@ struct Coming {
     /// None in it while a source does not know its ground yet, and then none
     /// where there is no ground at all.
     answer: Arc<OnceLock<Option<Option<Ground>>>>,
+    /// Gone when the job has ended.
+    job: Weak<()>,
 }
 
 impl Coming {
     fn begin(land: Land, grid: Grid, sources: Vec<PlacedSource>) -> Self {
         let answer = Arc::new(OnceLock::new());
         let waits = Arc::downgrade(&answer);
+        let alive = Arc::new(());
+        let running = Arc::downgrade(&alive);
         let job = helio_tasks::JobSpec::new("Ground under the weather").owner("fog");
         helio_tasks::submit(job, move |_| {
+            let _alive = alive;
             profiling::profile_scope!("Fog::Ground");
             let wanted = || waits.strong_count() > 0;
             let heights = heights(&land, &grid, &sources, &wanted);
@@ -95,7 +102,12 @@ impl Coming {
                 let _ = answer.set(ground);
             }
         });
-        Self { land, grid, answer }
+        Self {
+            land,
+            grid,
+            answer,
+            job: running,
+        }
     }
 }
 
@@ -109,7 +121,17 @@ impl GroundMap {
     pub fn go_on(&mut self, land: &Land, sources: Vec<PlacedSource>, eye: DVec3, seconds: f64) {
         self.rests = self.rests.map(|rests| rests + seconds);
         if let Some(coming) = &self.next {
-            let Some(answer) = coming.answer.get() else {
+            // Asked first: a job that ends in between has set its answer by then.
+            let has_ended = coming.job.strong_count() == 0;
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+            let answer = coming.answer.get();
+            if answer.is_none() && has_ended {
+                tracing::warn!("fog: the ground under the weather was not made");
+                self.lost = Some(coming.grid);
+                (self.next, self.rests) = (None, Some(0.0));
+                return;
+            }
+            let Some(answer) = answer else {
                 let grid = coming.grid;
                 if !coming.land.is_same(land)
                     || land.round(eye, GROUND_CELL, SIDE as u32, Some(grid)) != grid
@@ -128,7 +150,7 @@ impl GroundMap {
         // A ball's map leaves out what people change.
         let stays = was == Some(wanted) && matches!(land, Land::Ball { .. });
         let waits = self.rests.is_some_and(|rests| rests < AGAIN);
-        if stays || (waits && was.is_none_or(|was| was == wanted)) {
+        if stays || self.lost == Some(wanted) || (waits && was.is_none_or(|was| was == wanted)) {
             return;
         }
         self.next = Some(Coming::begin(*land, wanted, sources));
@@ -266,6 +288,25 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const EARTH: f64 = 6.371e6;
+
+    #[test]
+    fn a_map_whose_job_died_is_not_waited_for_nor_asked_again() {
+        let eye = DVec3::ZERO;
+        let grid = Land::Flat.round(eye, GROUND_CELL, SIDE as u32, None);
+        let mut map = GroundMap {
+            next: Some(Coming {
+                land: Land::Flat,
+                grid,
+                answer: Arc::default(),
+                job: Weak::new(),
+            }),
+            ..GroundMap::default()
+        };
+        for _ in 0..3 {
+            map.go_on(&Land::Flat, Vec::new(), eye, AGAIN);
+            assert!(!map.is_coming() && map.ground.is_none());
+        }
+    }
 
     /// Two valleys, one 300 m over the other, have their own low land each, and a
     /// pit in one does not change it.
