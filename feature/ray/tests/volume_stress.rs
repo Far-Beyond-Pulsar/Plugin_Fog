@@ -5,9 +5,7 @@
 
 use glam::{Mat4, Quat, Vec3};
 use helio_light_api::{GpuLight, LightType};
-use helio_pass_ray_fog::{
-    RayFogPass, RayFogRow, RayFogVolumeRow, MAX_SCENE_VOLUMES, MAX_VOLUMES,
-};
+use helio_pass_ray_fog::{RayFogPass, RayFogRow, RayFogVolumeRow, MAX_SCENE_VOLUMES, MAX_VOLUMES};
 use wgpu::util::DeviceExt;
 
 const MARCH: &str = include_str!("../shaders/ray_fog_march.wgsl");
@@ -166,7 +164,11 @@ impl Resolve {
         Answer {
             global: words[0],
             sun: words[2],
-            lamp: if words[8] == 1 { words[8 + 64] } else { u32::MAX },
+            lamp: if words[8] == 1 {
+                words[8 + 64]
+            } else {
+                u32::MAX
+            },
             marched: words[LIST_AT..LIST_AT + count].to_vec(),
             dropped: words[6],
             rows_full_counted: words[RESOLVED_WORDS + 2],

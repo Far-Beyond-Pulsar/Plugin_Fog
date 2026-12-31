@@ -592,7 +592,16 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
         };
         let ahead = [1.0, 0.0, 0.0];
         let see = |rows: &[GlobalFogRow], from: [f32; 3], reach| {
-            let met = trace_in((Some(&weather), stream::SPACE_ANY), rows, &[], &[], from, ahead, reach, true);
+            let met = trace_in(
+                (Some(&weather), stream::SPACE_ANY),
+                rows,
+                &[],
+                &[],
+                from,
+                ahead,
+                reach,
+                true,
+            );
             let off = (met.through - met.expected).abs();
             assert!(off < 0.01, "{} {}", met.through, met.expected);
             met.expected
