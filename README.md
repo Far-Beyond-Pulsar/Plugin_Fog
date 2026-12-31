@@ -46,6 +46,12 @@ drawn, its settings and its editor UI. The engine and Helio do not know it by na
   begins at the low land of each place, freshly lifted dust at the ground. Such rows say that they drift
   (`GlobalFogRow::drifts`), so the froxels blend the change and keep their history. The laws and their sources are in the
   module; how to use it is in Pulsar-Native's `docs/public/docs/engine-dev/rendering/weather.md`.
+- **What the weather leaves of the sun** (`feature/src/sunlight.rs`): the same pass as the shadow of smoke fills the wide
+  part of that map with the light that comes down through the weather's dust, rain, snow and mist, by channel, at 64 x 64
+  places and 16 heights over the land. So the ground gets darker with the air over it. It is the light that comes down
+  straight or scattered (`comes_down`, `shaders/fog_sunlight.wgsl`), not what is left of the beam, or each storm would be
+  a night. The froxels take the sun through the same media with the same function (`shaders/fog_weather_depth.wgsl`) and
+  do not read that part. Authored fog dims no surface.
 - **Ray fog** (`feature/ray`): selected ray fog volumes are outlined in the viewport
   (`fog.ray_volume_guides`). Where a graph publishes a coarse sun map (`impostors.fog_shadows`, off by default), the
   march that reads the shadow maps is also shadowed by the traced distant trees; the ray-query march is unchanged.
@@ -69,7 +75,7 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 
 | Node kind | Title | Default placement |
 |---|---|---|
-| `helio.pass.fog_shadow` | Fog: Shadow Of Smoke | Scene Prep, after the lights place the map; draws only while a medium is simulated |
+| `helio.pass.fog_shadow` | Fog: Shadow Of Smoke And Weather | Scene Prep, after the lights place the map; draws only while a medium is simulated or the weather is told |
 | `helio.pass.volumetric_fog` | Fog: Volumetric | Media slot, order 0 |
 | `helio.pass.ray_fog` | Fog: Ray Fog | Media slot, order 20 (only while ray fog is on) |
 

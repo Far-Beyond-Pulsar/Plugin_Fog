@@ -56,6 +56,8 @@ mod march;
 #[cfg(feature = "gpu")]
 mod settings;
 #[cfg(feature = "gpu")]
+mod sunlight;
+#[cfg(feature = "gpu")]
 pub mod weather;
 #[cfg(feature = "gpu")]
 pub use settings::{FogSettings, FOG};
@@ -197,7 +199,7 @@ fn shared_source() -> String {
     // (`//!use frame_shelter`) ahead of it; the prelude is the module's to
     // resolve.
     format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
         helio_frame_api::media::SNIPPET.source,
         helio_frame_api::air_light::SNIPPET.source,
         helio_frame_api::shelter::SNIPPET.source,
@@ -208,6 +210,7 @@ fn shared_source() -> String {
         helio_light_api::LIGHT_LIST_SNIPPET.source,
         include_str!("../shaders/fog_medium.wgsl"),
         include_str!("../shaders/fog_weather.wgsl"),
+        include_str!("../shaders/fog_weather_depth.wgsl"),
         include_str!("../shaders/volumetric_fog.wgsl"),
         include_str!("../shaders/live_march.wgsl"),
     )

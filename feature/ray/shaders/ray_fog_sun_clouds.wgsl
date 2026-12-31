@@ -6,6 +6,6 @@
 
 // The share of the directional light from `toward` (unit) that reaches
 // camera-relative `p` (metres): 1 for any light but the sun, and without media.
-fn sun_clouds(toward: vec3<f32>, p: vec3<f32>) -> f32 {
+fn sun_clouds(toward: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
     return sun_transmittance_towards(toward, p);
 }

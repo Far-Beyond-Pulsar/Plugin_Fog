@@ -514,37 +514,6 @@ fn fog_medium_at(p: vec3<f32>, view_depth: f32) -> FogMedium {
     return m;
 }
 
-fn global_optical_depth(config: FogUniforms, planet: vec4<f32>, p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) -> f32 {
-    if config.fog_mode == 0u { return max(config.fog_density, 0.0) * distance; }
-    var count = steps;
-    var ahead = dir;
-    if config.fog_mode != 2u {
-        // Integrate the exponential height profile analytically. Order the
-        // endpoints by height so the exponent never grows or overflows. Over
-        // a planet, in the plane tangent at `p` (light segments are far
-        // shorter than the planet's radius).
-        let rise = dot(dir, medium_up(p, planet));
-        let slope = abs(rise);
-        if slope >= 1e-8 {
-            let height = medium_height(p, planet);
-            let low = min(height, height + rise * distance);
-            let below = clamp((config.fog_height - low) / slope, 0.0, distance);
-            let falloff = max(config.fog_height_falloff, 0.0);
-            let start = exp(-max(low + below * slope - config.fog_height, 0.0) * falloff);
-            return max(config.fog_density, 0.0) * (below + start * segment_integral(falloff * slope, distance - below));
-        }
-        // A level way: the density at `p` all along it.
-        count = 1u;
-        ahead = vec3<f32>(0.0);
-    }
-    let step = distance / f32(count);
-    var tau = 0.0;
-    for (var i = 0u; i < count; i++) {
-        tau += density_at(p + ahead * ((f32(i) + 0.5) * step), config, planet) * step;
-    }
-    return tau;
-}
-
 /// Metres along the last way `local_media_depth` looked where it leaves the
 /// media given at points for good; 0: it meets none.
 var<private> live_left: f32;
@@ -574,27 +543,12 @@ fn local_media_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32) ->
     return tau;
 }
 
-/// What the weather's media take from `p` along `dir`: part by part, each three
-/// times as long as all before it, and as thick as the weather is in its middle.
-/// The first is as thick as at `p`, where mist fills one valley and not the next.
-const WEATHER_PARTS: u32 = 4u;
-fn weather_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32) -> f32 {
-    if weather_frame.reach <= 0.0 { return 0.0; }
-    var tau = 0.0;
-    var begins = 0.0;
-    var ends = distance / 27.0;
-    for (var part = 0u; part < WEATHER_PARTS; part++) {
-        let from_here = p + dir * begins;
-        let here = weather_here(select(p + dir * (0.5 * (begins + ends)), p, part == 0u));
-        for (var i = 0u; i < global_count(); i++) {
-            let m = global_media[global_index(i)];
-            if m.map == 0u || !world_medium_active(m, media_list.view_space) { continue; }
-            tau += global_optical_depth(world_config(medium_here(m, here)), m.planet, from_here, dir, ends - begins, 1u);
-        }
-        begins = ends;
-        ends *= 3.0;
-    }
-    return tau;
+/// The weather's among the view's media (fog_weather_depth.wgsl).
+fn weather_medium_count() -> u32 { return global_count(); }
+fn weather_medium(i: u32) -> WorldMedium {
+    var m = global_media[global_index(i)];
+    if !world_medium_active(m, media_list.view_space) { m.map = 0u; }
+    return m;
 }
 
 /// Every medium's optical depth from `p` along `dir`, the way of a light, in
@@ -607,7 +561,7 @@ fn medium_depth(p: vec3<f32>, dir: vec3<f32>, distance: f32, steps: u32, from_su
         let m = global_media[global_index(i)];
         if m.map == 0u && world_medium_active(m, media_list.view_space) { tau += global_optical_depth(world_config(m), m.planet, p, dir, distance, steps); }
     }
-    tau += weather_depth(p, dir, select(distance, max(distance, weather_frame.reach), from_sun));
+    tau += dot(weather_depths(p, dir, select(distance, max(distance, weather_frame.reach), from_sun)), vec4<f32>(1.0));
     return min(tau, 80.0);
 }
 
@@ -1244,14 +1198,6 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     textureStore(scatter_out, coord, clamp(result, vec4<f32>(0), vec4<f32>(65504)));
-}
-
-// Stable (1-exp(-tau))/sigma_t, including the exact vacuum limit. The series
-// avoids cancellation for thin media without suppressing their scattering.
-fn segment_integral(sigma_t: f32, length: f32) -> f32 {
-    let tau = sigma_t * length;
-    if tau < 0.01 { return length * (1.0 - tau * 0.5 + tau * tau / 6.0 - tau * tau * tau / 24.0); }
-    return (1.0 - exp(-tau)) / sigma_t;
 }
 
 // ── Integration ─────────────────────────────────────────────────────────────

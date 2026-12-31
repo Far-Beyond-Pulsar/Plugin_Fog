@@ -35,6 +35,7 @@ impl Feature for FogFeature {
         registrar.swappable::<VolumetricFogPass>();
         registrar.swappable::<FogShadowPass>();
         registrar.consumes(helio_light_api::SCENE_LIGHTS);
+        registrar.consumes(helio_light_api::DIRECTIONAL_LIGHTS_ROW);
         registrar.consumes(GLOBAL_FOG_MEDIA);
         registrar.consumes(LOCAL_FOG_MEDIA);
         registrar.consumes(crate::VOLUMETRIC_FOG_SETTINGS);
@@ -43,13 +44,14 @@ impl Feature for FogFeature {
         registrar.node(
             pass_node(
                 "fog_shadow",
-                "Fog: Shadow Of Smoke",
+                "Fog: Shadow Of Smoke And Weather",
                 "Passes: Scene Prep",
-                "Draws the shadow that simulated smoke casts from the sun.",
+                "Draws the shadow that simulated smoke casts from the sun, and what the weather's dust, rain and mist leave of it.",
                 |build| {
                     let maps = sun_transmittance::request(build);
                     let grids = build.env.shared(Grids::default).clone();
-                    let pass = FogShadowPass::new(build.env.device, maps, grids);
+                    let pass = FogShadowPass::new(build.env.device, maps, grids)
+                        .with_weather(build.env.shared(WeatherMaps::default).clone());
                     build.graph.add_pass(Box::new(pass));
                     Ok(())
                 },

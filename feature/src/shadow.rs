@@ -3,7 +3,8 @@
 //! (`helio_frame_api::lighting::sun_transmittance`), so whatever the sun lights
 //! is under their smoke. The froxels march those media toward the sun
 //! themselves, and take from that map only what is behind them
-//! (`volumetric_fog.wgsl`, `inscatter_from_light`).
+//! (`volumetric_fog.wgsl`, `inscatter_from_light`). The same pass fills the part of
+//! that map which holds what the weather takes ([`crate::sunlight`]).
 
 use helio_core::gpu_cache::GpuCache;
 use helio_core::graph::ports::{Access, Buffer, Io, Opt, Port, PortDecl, Ports, Texture, Value};
@@ -12,6 +13,8 @@ use helio_core::{PassContext, PortReads, PrepareContext, RenderPass, Result as H
 use helio_frame_api::lighting::sun_transmittance::{self, Maps};
 
 use crate::grids::{Grids, PlacedMedium, LIVE_MEDIA, MOST_GRIDS};
+use crate::sunlight::{Sunlight, SunlightPorts};
+use crate::weather::WeatherMaps;
 use crate::{FogGlobals, LOCAL_FOG_MEDIA};
 
 /// The pass's ports.
@@ -21,6 +24,7 @@ pub struct FogShadowPorts {
     /// Drawn into.
     _map: Port<Texture>,
     _frame: Port<Buffer>,
+    sunlight: SunlightPorts,
 }
 
 impl Ports for FogShadowPorts {
@@ -33,7 +37,12 @@ impl Ports for FogShadowPorts {
                 sun_transmittance::MAP,
                 Access::ColorAttachment,
             ),
-            _frame: io.read("sun_transmittance_frame", sun_transmittance::FRAME),
+            _frame: io.modify(
+                "sun_transmittance_frame",
+                sun_transmittance::FRAME,
+                Access::StorageReadWrite,
+            ),
+            sunlight: SunlightPorts::declare(io),
         }
     }
 }
@@ -54,6 +63,7 @@ pub struct FogShadowPass {
     sampler: wgpu::Sampler,
     /// How many of the grids may be there this frame: up to the last one.
     grids_used: u32,
+    sunlight: Sunlight,
     cache: GpuCache,
 }
 
@@ -194,8 +204,15 @@ impl FogShadowPass {
             cascades,
             sampler: device.create_sampler(&crate::rays::point_sampler()),
             grids_used: 0,
+            sunlight: Sunlight::new(device),
             cache: GpuCache::new(),
         }
+    }
+
+    /// Reads the weather round the eye from `weather`, which the froxels do too.
+    pub fn with_weather(mut self, weather: WeatherMaps) -> Self {
+        self.sunlight.weather = weather;
+        self
     }
 }
 
@@ -218,9 +235,12 @@ impl RenderPass for FogShadowPass {
         );
         self.grids_used = live.iter().map(|placed| placed.grid).max().unwrap_or(0);
         self.grids_used = self.grids_used.min(MOST_GRIDS as u32);
-        if self.grids_used > 0 {
+        let has_weather = self.sunlight.prepare(ctx, &self.io.sunlight);
+        if self.grids_used > 0 || has_weather {
             let globals = FogGlobals::of_medium(ctx.world_origin, 0.0);
             ctx.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
+        }
+        if self.grids_used > 0 {
             ctx.write_buffer(&self.row_of, 0, bytemuck::cast_slice(&[0u32; MOST_GRIDS]));
         }
         Ok(())
@@ -228,6 +248,12 @@ impl RenderPass for FogShadowPass {
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         self.cache.end_frame();
+        self.sunlight.record(
+            ctx,
+            &self.io.sunlight,
+            (&self.maps, &self.globals, &self.sampler),
+            &mut self.cache,
+        );
         if self.grids_used == 0 || ctx.rows(self.io.local).is_none() {
             return Ok(());
         }
