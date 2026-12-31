@@ -57,8 +57,11 @@ pulsar_scenedb = { workspace = true }
 
 [dev-dependencies]
 # The tests author media and post-process volumes as host rows.
-helio-pass-volumetric-fog = { path = ".", features = ["host-rows"] }
+helio-pass-volumetric-fog = { workspace = true, features = ["host-rows"] }
 helio-pass-post-volumes = { workspace = true, features = ["host-rows"] }
 helio-components = { workspace = true }
-pollster = "=0.4.0"
+pollster = { workspace = true }
 glam = { workspace = true }
+
+[lints]
+workspace = true

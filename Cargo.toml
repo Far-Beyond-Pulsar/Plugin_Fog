@@ -49,7 +49,7 @@ ui_level_editor = { workspace = true, optional = true }
 helio-fog-api = { workspace = true }
 pulsar_scene_model = { workspace = true }
 # The plugin's integration tests (`tests/`): the plugin as a game links it.
-pollster = "=0.4.0"
+pollster = { workspace = true }
 glam = { workspace = true }
 helio = { workspace = true }
 helio-core = { workspace = true }
