@@ -2,6 +2,7 @@
 //! made of (density, colour, volumes) is its components'; these are how it is
 //! computed. Off, the graph has no ray fog node at all.
 
+use helio_settings::quality_preset;
 use helio_settings::{
     choice, following, number, only_when, pick, toggle, Fixed, Follows, Group, Resolved, CUSTOM,
 };
@@ -31,7 +32,7 @@ pub static RAY_FOG: Group = Group {
             false,
             "Compute ray fog. Off, the frame has no ray fog pass and costs nothing",
         ),
-        pick(
+        following(quality_preset!(Text: "low", "medium", "high", "high"), pick(
             PRESET,
             "Ray Fog Preset",
             "Quality",
@@ -44,7 +45,7 @@ pub static RAY_FOG: Group = Group {
             CUSTOM,
             "Sets the resolution and the steps together. Medium is what they are out of the box. \
              Custom keeps each setting's own value",
-        ),
+        )),
         following(preset_gives(&[
             ("low", Fixed::Text("quarter")),
             ("medium", Fixed::Text("quarter")),

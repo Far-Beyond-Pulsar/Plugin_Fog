@@ -6,6 +6,7 @@
 //! [`crate::VOLUMETRIC_FOG_SETTINGS`].
 
 use helio_settings::{choice, number, pick, toggle, Group, Resolved};
+use helio_settings::{following, quality_preset};
 
 use crate::VolumetricFogSettingsRow;
 
@@ -22,7 +23,7 @@ pub static FOG: Group = Group {
             true,
             "Light the fog media in 3D. Off, no volumetric fog is computed",
         ),
-        pick(
+        following(quality_preset!(Text: "standard", "standard", "standard", "high"), pick(
             "quality",
             "Fog Resolution",
             "Quality",
@@ -33,7 +34,7 @@ pub static FOG: Group = Group {
             "standard",
             "The fog volume's resolution: High resolves sharper shafts and edges, at eight times \
              the cells",
-        ),
+        )),
         pick(
             "light_samples",
             "Fog Light Samples",
