@@ -59,7 +59,9 @@ impl RayFogSourceRow {
             ],
             height_falloff: fog.height_falloff.max(0.0),
             height: fog.height,
-            _pad: [0.0; 2],
+            // The join's.
+            space: 0,
+            _pad: 0.0,
         };
         Self {
             row: bytemuck::cast(row),
@@ -111,7 +113,10 @@ impl RayFogVolumeSourceRow {
             ],
             // The half extents are the join's; the detail share is authored.
             extent: [0.0, 0.0, 0.0, volume.wisp_detail.clamp(0.0, 1.0)],
-            quality: [volume.quality_bias.clamp(0.5, 2.0), 0.0, 0.0, 0.0],
+            quality_bias: volume.quality_bias.clamp(0.5, 2.0),
+            // The join's.
+            space: 0,
+            _pad: [0.0; 2],
         };
         let words: [f32; 40] = bytemuck::cast(row);
         Self {
@@ -254,7 +259,7 @@ mod tests {
             (row.shape, row.mode, row.lights),
             (shape::ELLIPSOID, mode::WISPY, lights::LOCAL_ONLY)
         );
-        assert_eq!(row.quality[0], 1.0);
+        assert_eq!(row.quality_bias, 1.0);
         // The join's enabled word is where the source gate reads it.
         let words: [u32; 40] = bytemuck::cast(source.row_words());
         assert_eq!(words[12], 1);
@@ -285,7 +290,7 @@ mod tests {
             };
             let row: RayFogVolumeRow =
                 bytemuck::cast(RayFogVolumeSourceRow::of(&volume).row_words());
-            assert_eq!(row.quality[0], stored, "{asked}");
+            assert_eq!(row.quality_bias, stored, "{asked}");
         }
         // A level saved before the field existed keeps today's steps.
         let old: RayFogVolumeComponent = serde_json::from_str(r#"{"enabled":true}"#).unwrap();

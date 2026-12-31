@@ -38,16 +38,16 @@ const LISTED: u32 = 64u;
 @group(0) @binding(15) var weather_points: texture_3d<f32>;
 
 // Media rows are indexed by entity, mostly holes: one group lists the live
-// ones ahead of the rays.
+// ones ahead of the rays, whichever space they are in.
 @compute @workgroup_size(256)
 fn list_rows(@builtin(local_invocation_index) lid: u32) {
     for (var i = lid; i < arrayLength(&global_media); i += 256u) {
-        if !world_medium_active(global_media[i]) { continue; }
+        if !world_medium_active(global_media[i], SCENE_SPACE_ANY) { continue; }
         let slot = atomicAdd(&listed.globals, 1u);
         if slot < LISTED { listed.rows[slot] = i; }
     }
     for (var i = lid; i < arrayLength(&local_media); i += 256u) {
-        if !local_medium_active(local_media[i]) { continue; }
+        if !local_medium_active(local_media[i], SCENE_SPACE_ANY) { continue; }
         let slot = atomicAdd(&listed.locals, 1u);
         if slot < LISTED { listed.rows[LISTED + slot] = i; }
     }
@@ -154,11 +154,11 @@ fn fog_met(ray: SceneRay, end: f32, any_will_do: bool) -> FogMeeting {
         if boxed {
             box = local_media[row];
             m = box.medium;
-            if !local_medium_active(box) { continue; }
+            if !local_medium_active(box, scene_ray_space(ray)) { continue; }
             part = local_span(box, ray.origin, ray.dir, reach);
         } else {
             m = global_media[row];
-            if !world_medium_active(m) { continue; }
+            if !world_medium_active(m, scene_ray_space(ray)) { continue; }
         }
         let t = fog_walk(ray, m, part.x, part.y, frame_hash(seed ^ (2u * row + select(0u, 1u, boxed))), box, boxed);
         if t < 0.0 { continue; }

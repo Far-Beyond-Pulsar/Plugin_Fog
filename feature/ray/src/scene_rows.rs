@@ -1,10 +1,18 @@
 //! Ray fog's scene rows: the components' source rows placed into the rows the
 //! march reads (a row join, `helio_scene_join::RowJoin`). A global row is copied
-//! as it is, and a volume's transform comes from its owner.
+//! as it is, a volume's transform comes from its owner, and both say which
+//! coordinate space the owner is in.
 
 use helio_scene_join::{
     placement::GATE_HIDDEN, BufferKey, Placement, RowJoin, RowJoinKeys, RowTable,
 };
+
+/// A global row: the space it is in (`rows_ray_fog_global.wgsl`).
+const GLOBAL_PLACEMENT: Placement = Placement::new(
+    "ray_fog_global",
+    include_str!("../shaders/rows_ray_fog_global.wgsl"),
+)
+.spaced();
 
 /// A volume: the owner's transform becomes the frame-to-unit-shape matrix
 /// (`rows_ray_fog_volume.wgsl`).
@@ -12,7 +20,8 @@ const VOLUME_PLACEMENT: Placement = Placement::new(
     "ray_fog_volumes",
     include_str!("../shaders/rows_ray_fog_volume.wgsl"),
 )
-.from_owner();
+.from_owner()
+.spaced();
 
 /// `RayFogSourceRow`: the `RayFogRow`.
 pub const GLOBAL_SOURCE_ROW_BYTES: u64 = size_of::<crate::RayFogRow>() as u64;
@@ -46,6 +55,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: RayFogRowSo
                 (size_of::<crate::RayFogRow>() / 4) as u32,
                 GATE_HIDDEN,
             )
+            .placed_by(GLOBAL_PLACEMENT)
             .gated_on(GLOBAL_ENABLED_WORD)
             .packed(crate::MAX_GLOBAL_ROWS),
             RowTable::new(
@@ -61,4 +71,22 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: RayFogRowSo
             .packed(crate::MAX_SCENE_VOLUMES),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::offset_of;
+
+    /// The word each placement writes the space to is the row's.
+    #[test]
+    fn the_placements_write_the_rows_space() {
+        for (placement, bytes) in [
+            (GLOBAL_PLACEMENT, offset_of!(crate::RayFogRow, space)),
+            (VOLUME_PLACEMENT, offset_of!(crate::RayFogVolumeRow, space)),
+        ] {
+            let word = format!("const SPACE_WORD: u32 = {}u;", bytes / 4);
+            assert!(placement.wgsl.contains(&word), "{}: {word}", placement.name);
+        }
+    }
 }

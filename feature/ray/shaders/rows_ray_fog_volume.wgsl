@@ -1,6 +1,8 @@
 // Ray fog volume rows' placement (`helio_scene_join::Placement`): the frame's
 // space into the owner-placed box or ball, and the half extents in metres.
 
+const SPACE_WORD: u32 = 37u; // `RayFogVolumeRow::space`
+
 // A volume needs a size on every axis: a flat box scatters nothing.
 fn placement_placed(row: u32) -> bool {
     return !any(source_size(row) == vec3<f32>(0.0));
@@ -14,7 +16,8 @@ fn placement_source_header() -> u32 {
 // Words 0..11: three rows of the 3x4 affine matrix taking a point of the frame
 // into the volume's unit shape, translation in each row's last word. Row `i` is
 // the owner's axis `i` over the volume's world half extent; words 32..34: the
-// half extents (the rest of the row is the source's).
+// half extents; word 37: the coordinate space the owner is in (the rest of the
+// row is the source's).
 fn placement_write(row: u32, output: u32) {
     let t = transforms[owners[row].owner_index];
     let r = object_rotation(t);
@@ -28,4 +31,5 @@ fn placement_write(row: u32, output: u32) {
         rows_out[output + i * 4u + 3u] = bitcast<u32>(-dot(axis, centre));
         rows_out[output + 32u + i] = bitcast<u32>(half[i]);
     }
+    rows_out[output + SPACE_WORD] = owner_space(row);
 }

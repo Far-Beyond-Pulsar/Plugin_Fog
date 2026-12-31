@@ -48,8 +48,9 @@ pub struct GlobalFogComponent {
     pub map: u32,
     #[gpu]
     pub emission: [f32; 3],
+    /// The coordinate-space slot it is in (see the row).
     #[gpu]
-    pub _pad_emission: f32,
+    pub space: u32,
     /// The planet heights are measured above: its centre (world metres) and
     /// radius (m), so `height` is an altitude over its surface; radius 0:
     /// heights along world Y. Planet centres are world anchors, which the
@@ -58,7 +59,7 @@ pub struct GlobalFogComponent {
     pub planet: [f32; 4],
 }
 
-same_layout!(GlobalFogComponent, crate::GlobalFogRow, crate::GLOBAL_FOG_MEDIA, "global_fog_media"; enabled, mode, extinction, height_falloff, height, anisotropy, sky_lit_from, drifts, albedo, map, emission, _pad_emission, planet);
+same_layout!(GlobalFogComponent, crate::GlobalFogRow, crate::GLOBAL_FOG_MEDIA, "global_fog_media"; enabled, mode, extinction, height_falloff, height, anisotropy, sky_lit_from, drifts, albedo, map, emission, space, planet);
 
 /// Axis-aligned volume, its bounds in the frame's space (relative to
 /// `Renderer::world_origin`, as every position in a pass row). `medium` and `medium_planet` store raw bytes in

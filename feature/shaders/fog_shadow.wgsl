@@ -26,7 +26,7 @@
 fn list_rows(@builtin(local_invocation_index) lid: u32) {
     for (var i = lid; i < arrayLength(&local_media); i += 256u) {
         let v = local_media[i];
-        if v.grid == 0u || v.grid > MOST_GRIDS || !local_medium_active(v) { continue; }
+        if v.grid == 0u || v.grid > MOST_GRIDS || !local_medium_active(v, cameras[0].view_info.w) { continue; }
         listed[v.grid - 1u] = i + 1u;
     }
 }

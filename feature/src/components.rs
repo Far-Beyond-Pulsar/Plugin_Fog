@@ -47,7 +47,9 @@ pub struct GlobalFogRow {
     /// highest that it begins. 0: the row alone says what it is.
     pub map: u32,
     pub emission: [f32; 3],
-    pub _pad_emission: f32,
+    /// The coordinate-space slot it is in, 0 the world: a view that is in
+    /// another space does not show it (`helio_camera_sees_space`).
+    pub space: u32,
     /// The planet heights are measured above: its centre (world metres) and
     /// radius (m), so `height` is an altitude over its surface; radius 0:
     /// heights along world Y. Planet centres are world anchors, which the
@@ -88,7 +90,7 @@ impl Default for GlobalFogRow {
             albedo: [1.0; 3],
             map: 0,
             emission: [0.0; 3],
-            _pad_emission: 0.0,
+            space: 0,
             planet: [0.0; 4],
         }
     }

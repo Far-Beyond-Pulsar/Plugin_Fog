@@ -71,7 +71,9 @@ struct WorldMedium {
     // Not 0: it is as thick as the weather says at each point, 1 more than
     // which of its amounts it is (`fog_weather.wgsl`).
     map: u32,
-    emission: vec3<f32>, _pad_emission: f32,
+    emission: vec3<f32>,
+    // The coordinate-space slot it is in (0: the world).
+    space: u32,
     // Heights above a planet: centre (world m), radius (m); radius 0: along Y.
     planet: vec4<f32>,
 }
@@ -88,11 +90,16 @@ fn finite_clamp(v: f32, lo: f32, hi: f32) -> f32 {
     return select(lo, min(v, hi), v >= lo);
 }
 
-fn world_medium_active(m: WorldMedium) -> bool {
-    return m.enabled != 0u && (m.extinction > 0.0 || any(m.emission > vec3<f32>(0.0)));
+// Whether a medium in the space `slot` is there for a view, or a ray, of
+// `space`: 0 one of every space, else a slot plus one (`Camera.view_info.w`,
+// `scene_ray_space`).
+fn medium_space_seen(space: u32, slot: u32) -> bool { return space == 0u || space == slot + 1u; }
+
+fn world_medium_active(m: WorldMedium, space: u32) -> bool {
+    return m.enabled != 0u && medium_space_seen(space, m.space) && (m.extinction > 0.0 || any(m.emission > vec3<f32>(0.0)));
 }
-fn local_medium_active(v: LocalMedium) -> bool {
-    return world_medium_active(v.medium) && all(v.bounds_max.xyz > v.bounds_min.xyz);
+fn local_medium_active(v: LocalMedium, space: u32) -> bool {
+    return world_medium_active(v.medium, space) && all(v.bounds_max.xyz > v.bounds_min.xyz);
 }
 
 // ── Density ─────────────────────────────────────────────────────────────────

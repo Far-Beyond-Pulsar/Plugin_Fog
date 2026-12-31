@@ -4,7 +4,8 @@
 //! works); skips without one.
 
 use glam::{Mat4, Quat, Vec3};
-use helio_pass_ray_fog::{RayFogPass, RayFogVolumeRow, MAX_SCENE_VOLUMES, MAX_VOLUMES};
+use helio_light_api::{GpuLight, LightType};
+use helio_pass_ray_fog::{RayFogPass, RayFogRow, RayFogVolumeRow, MAX_SCENE_VOLUMES, MAX_VOLUMES};
 use wgpu::util::DeviceExt;
 
 const MARCH: &str = include_str!("../shaders/ray_fog_march.wgsl");
@@ -19,6 +20,11 @@ struct Resolve {
 }
 
 struct Answer {
+    /// The global row, the first sun's and the first marched volume's lamp
+    /// (`u32::MAX`: none).
+    global: u32,
+    sun: u32,
+    lamp: u32,
     marched: Vec<u32>,
     dropped: u32,
     rows_full_counted: u32,
@@ -65,20 +71,36 @@ impl Resolve {
 
     /// The resolve of `rows` seen from the origin looking along -Z.
     fn run(&self, rows: &[RayFogVolumeRow]) -> Answer {
+        let no_global = RayFogRow {
+            active: 0,
+            ..Default::default()
+        };
+        self.run_in(rows, &[no_global], &[GpuLight::default()], None)
+    }
+
+    /// [`run`](Self::run) with those global rows and lights, seen by a camera
+    /// that is in `space` (`None`: in all of them).
+    fn run_in(
+        &self,
+        rows: &[RayFogVolumeRow],
+        globals_in: &[RayFogRow],
+        lights: &[GpuLight],
+        space: Option<u32>,
+    ) -> Answer {
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
-        // `Camera`: view_proj after view and proj; the eye (position_near) stays at 0.
-        let mut camera =
-            vec![0.0_f32; 2 * std::mem::size_of::<helio_core::GpuCameraUniforms>() / 4];
+        // The eye (position_near) stays at 0.
+        let mut camera: helio_core::GpuCameraUniforms = bytemuck::Zeroable::zeroed();
         let view_proj = Mat4::perspective_rh(1.2, 16.0 / 9.0, 0.1, 1000.0);
-        camera[32..48].copy_from_slice(&view_proj.to_cols_array());
+        camera.view_proj = view_proj.to_cols_array();
+        let camera = [camera.with_coordinate_space(space); 2];
         // `RayFogGlobals`: the stats counters are slots 0 to 2.
         let mut globals = [0_u32; 40];
         globals[25..28].copy_from_slice(&[0, 1, 2]);
 
         let camera = self.buffer(bytemuck::cast_slice(&camera), storage);
         let globals = self.buffer(bytemuck::cast_slice(&globals), wgpu::BufferUsages::UNIFORM);
-        let lights = self.buffer(&vec![0; helio_light_api::GPU_LIGHT_BYTES as usize], storage);
-        let global_rows = self.buffer(&[0; 64], storage);
+        let lights = self.buffer(bytemuck::cast_slice(lights), storage);
+        let global_rows = self.buffer(bytemuck::cast_slice(globals_in), storage);
         let volume_rows = self.buffer(bytemuck::cast_slice(rows), storage);
         let resolved = self.buffer(&vec![0; RESOLVED_WORDS * 4], storage);
         let stats = self.buffer(&[0; 16], storage);
@@ -140,6 +162,13 @@ impl Resolve {
             "the dropped count is the stat's"
         );
         Answer {
+            global: words[0],
+            sun: words[2],
+            lamp: if words[8] == 1 {
+                words[8 + 64]
+            } else {
+                u32::MAX
+            },
             marched: words[LIST_AT..LIST_AT + count].to_vec(),
             dropped: words[6],
             rows_full_counted: words[RESOLVED_WORDS + 2],
@@ -218,4 +247,53 @@ fn any_number_of_volumes_is_bounded_work() {
     assert_eq!(answer.marched.last(), Some(&(MAX_SCENE_VOLUMES - 1)));
     assert_eq!(answer.dropped, MAX_SCENE_VOLUMES - MAX_VOLUMES);
     assert_eq!(answer.rows_full_counted, 1);
+}
+
+/// A view takes the volumes, the global row and the lights of its own space.
+#[test]
+fn a_view_marches_the_fog_of_its_space() {
+    let Some(resolve) = Resolve::new() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let volumes = [0, 3, 0, 3].map(|space| RayFogVolumeRow {
+        space,
+        ..ahead(10.0, 0.0, 0.1)
+    });
+    let globals = [0, 3].map(|space| RayFogRow {
+        space,
+        ..Default::default()
+    });
+    // A sun and a lamp of the world, then those of the space 3.
+    let light = |kind: LightType, space: u32| GpuLight {
+        position_range: [0.0, 0.0, -10.0, 20.0],
+        direction_outer: [0.0, -1.0, 0.0, 0.0],
+        color_intensity: [1.0; 4],
+        light_type: kind as u32,
+        god_rays_enabled: 1,
+        shadow_index: u32::MAX,
+        _pad: space << 23,
+        ..GpuLight::default()
+    };
+    let lights = [
+        light(LightType::Directional, 0),
+        light(LightType::Point, 0),
+        light(LightType::Directional, 3),
+        light(LightType::Point, 3),
+    ];
+    let none = u32::MAX;
+    for (space, marched, global, sun, lamp) in [
+        (Some(0), vec![0, 2], 0, 0, 1),
+        (Some(3), vec![1, 3], 1, 2, 3),
+        (Some(5), vec![], none, none, none),
+    ] {
+        let answer = resolve.run_in(&volumes, &globals, &lights, space);
+        assert_eq!(answer.marched, marched, "{space:?}");
+        assert_eq!((answer.global, answer.sun), (global, sun), "{space:?}");
+        assert_eq!(answer.lamp, lamp, "{space:?}");
+        assert_eq!(answer.dropped, 0, "{space:?}");
+    }
+    let every = resolve.run_in(&volumes, &globals, &lights, None);
+    assert_eq!(every.marched, vec![0, 1, 2, 3]);
+    assert_eq!((every.global, every.sun), (0, 0));
 }

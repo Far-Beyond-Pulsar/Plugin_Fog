@@ -32,6 +32,8 @@ struct Join {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     join: Box<dyn SceneDerivation>,
+    /// The coordinate-space slot every object is in, as the scene join says it.
+    space: u32,
 }
 
 impl Join {
@@ -62,6 +64,23 @@ impl Join {
                 epoch: mirror.generations().epoch(),
                 row_bytes: 4,
                 content_generation: 0,
+            },
+        );
+        let spaces = wgpu::util::DeviceExt::create_buffer_init(
+            &*self.device,
+            &wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&[self.space; 256]),
+                usage: wgpu::BufferUsages::STORAGE,
+            },
+        );
+        inputs.insert(
+            helio_scene_join::OBJECT_SPACE_KEY,
+            BufferHandle {
+                buffer: spaces,
+                epoch: 0,
+                row_bytes: 4,
+                content_generation: u64::from(self.space) + 1,
             },
         );
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -181,6 +200,7 @@ fn the_environment_join_follows_the_engines_authored_rows() {
 
     engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
     let mut join = Join {
+        space: 0,
         join: engine_backend::scene::environment_join(&device),
         device,
         queue,
@@ -200,6 +220,16 @@ fn the_environment_join_follows_the_engines_authored_rows() {
     );
     assert_eq!(row.medium().enabled, 1);
     assert_eq!(row.edge_fade, 0.5);
+
+    // The space their owners are in, also when that alone changes.
+    for space in [3, 1] {
+        join.space = space;
+        let out = join.run(&mut scene);
+        let world: GlobalRow = join.row(&out, "global_fog_media", global);
+        let box_: LocalRow = join.row(&out, "local_fog_media", local);
+        assert_eq!((world.space, world.enabled), (space, 1));
+        assert_eq!((box_.medium().space, box_.medium().enabled), (space, 1));
+    }
 
     // Hidden owners turn media off.
     for object in [sky, mist] {
