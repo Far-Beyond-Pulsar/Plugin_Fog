@@ -1087,7 +1087,9 @@ struct ShadowProducer {
     clear_depth: Arc<std::sync::atomic::AtomicU32>,
 }
 impl ShadowProducer {
-    fn new(device: &wgpu::Device, lights: &wgpu::Buffer) -> Self {
+    /// Of the first of `lights`, which is at `at` and reaches `range`.
+    fn new(device: &wgpu::Device, lights: &wgpu::Buffer, at: glam::Vec3, range: f32) -> Self {
+        let [x, y, z] = at.to_array();
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fog test current shadows"),
             size: wgpu::Extent3d {
@@ -1109,9 +1111,9 @@ impl ShadowProducer {
         });
         let matrices = buffer(device, &[0; 576], wgpu::BufferUsages::STORAGE);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None, source: wgpu::ShaderSource::Wgsl(helio_core::shader::resolve_with(&format!("{}\n{}",
-                include_str!("../../../lights/feature/shadows/shaders/shadow_matrices.wgsl"),
-                "@compute @workgroup_size(1) fn test_matrices() { compute_point_light_matrices(0u, vec3f(0), 20.0); }"), &[helio_light_api::LIGHT_LIST_SNIPPET, helio_light_api::SHADOW_ATLAS_SNIPPET]).into_owned().into()),
+            label: None, source: wgpu::ShaderSource::Wgsl(helio_core::shader::resolve_with(&format!("{}
+@compute @workgroup_size(1) fn test_matrices() {{ compute_point_light_matrices(0u, vec3f({x}, {y}, {z}), f32({range})); }}",
+                include_str!("../../../lights/feature/shadows/shaders/shadow_matrices.wgsl")), &[helio_light_api::LIGHT_LIST_SNIPPET, helio_light_api::SHADOW_ATLAS_SNIPPET]).into_owned().into()),
         });
         let pipeline = pipeline(device, &shader, "test_matrices");
         let bg = group(device, &pipeline, &[(0, lights), (1, &matrices)]);
@@ -1216,7 +1218,7 @@ fn production_graph_native_fog_black_without_lights_emission_and_disable_clear_h
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
-    let producer = ShadowProducer::new(&device, &lights);
+    let producer = ShadowProducer::new(&device, &lights, glam::Vec3::ZERO, 20.0);
     let blocker = producer.clear_depth.clone();
     graph.add_pass(Box::new(producer));
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
@@ -1540,18 +1542,24 @@ fn render_columns(poses: &[glam::Vec3], jitter: bool, half: f32) -> Vec<f32> {
             ..Default::default()
         },
     );
-    render_volume(poses, jitter, &[row], Vec::new(), None)
+    render_volume(poses, jitter, &[row], Vec::new(), None, None)
 }
+
+/// Where the lamp of `render_volume` is, and how far it reaches.
+const LAMP: glam::Vec3 = glam::Vec3::new(6.0, 3.0, -20.0);
+const LAMP_RANGE: f32 = 80.0;
 
 /// The columns of the frame's medium, or, of a medium given at points (`live`),
 /// 32 by 32 pixels of its layer. `apart`: seconds from each frame to the next,
-/// and each is drawn without what was before it.
+/// and each is drawn without what was before it. `walls`: how far from the lamp
+/// the walls of the room it stands in are, on all six sides.
 fn render_volume(
     poses: &[glam::Vec3],
     jitter: bool,
     rows: &[helio_pass_volumetric_fog::LocalFogVolumeRow],
     live: Vec<PlacedMedium>,
     apart: Option<f32>,
+    walls: Option<f32>,
 ) -> Vec<f32> {
     let live = (!live.is_empty()).then(|| Arc::new(live));
     let (device, queue) = gpu();
@@ -1614,11 +1622,11 @@ fn render_volume(
         &[0; 16 * 1024],
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     );
-    let mut light = point_light(0.);
-    for (word, value) in light[..3].iter_mut().zip([6.0f32, 3.0, -20.0]) {
+    let mut light = point_light(if walls.is_some() { 1.0 } else { 0.0 });
+    for (word, value) in light[..3].iter_mut().zip(LAMP.to_array()) {
         *word = value.to_bits();
     }
-    light[3] = 80f32.to_bits();
+    light[3] = LAMP_RANGE.to_bits();
     light[11] = 2000f32.to_bits();
     let lights = buffer(
         &device,
@@ -1626,6 +1634,16 @@ fn render_volume(
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     );
     let mut graph = helio_core::RenderGraph::new_with_external_device(&device, &queue);
+    if let Some(walls) = walls {
+        let shadows = ShadowProducer::new(&device, &lights, LAMP, LAMP_RANGE);
+        // As `compute_point_light_matrices` has the depth of what is `walls` away.
+        let (near, far) = (0.05, LAMP_RANGE * 2.5);
+        let depth: f32 = far * (walls - near) / (walls * (far - near));
+        shadows
+            .clear_depth
+            .store(depth.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        graph.add_pass(Box::new(shadows));
+    }
     graph.add_pass(Box::new(VolumetricFogPass::new(&device)));
     let read_fog = ReadFog::new(pipeline(&device, &shader, "main"), output.clone());
     graph.add_pass(Box::new(match live {
@@ -1720,6 +1738,43 @@ fn render_volume(
     columns
 }
 
+/// A lamp in the next room: its light lights the fog between its own walls and
+/// none of the fog behind them, whatever the fog's density is.
+#[test]
+fn light_of_the_next_room_does_not_come_through_the_wall_into_the_fog() {
+    const WALLS: f32 = 8.0;
+    for extinction in [0.02, 0.15] {
+        let row = helio_pass_volumetric_fog::LocalFogVolumeRow::new(
+            [-40., -40., -60.],
+            [40., 40., -1.],
+            helio_pass_volumetric_fog::GlobalFogRow {
+                extinction,
+                ..Default::default()
+            },
+        );
+        let poses = [glam::Vec3::ZERO; 8];
+        let [open, closed] = [None, Some(WALLS)]
+            .map(|walls| render_volume(&poses, false, &[row], Vec::new(), None, walls));
+        // The light gathered by where a column is `depth` metres from the eye.
+        let slice = |depth: f32| (128.0 * (depth / 0.5).ln() / 200.0f32.ln()) as usize;
+        let gathered = |of: &[f32], column: usize, depth: f32| of[(column * 256 + slice(depth)) * 4];
+        for column in 0..3 {
+            assert!(gathered(&open, column, 90.0) > 0.1, "nothing to keep out");
+            let through = gathered(&closed, column, 90.0);
+            assert_eq!(through, 0.0, "column {column} passes beside the lamp's room");
+        }
+        // The last column goes through the room, whose walls it meets 12 and 28
+        // metres from the eye.
+        assert!(gathered(&open, 3, 11.0) > 0.03);
+        assert_eq!(gathered(&closed, 3, 11.0), 0.0, "before the wall");
+        let between = |of| gathered(of, 3, 25.0) - gathered(of, 3, 14.0);
+        eprintln!("between the walls {} of {}", between(&closed), between(&open));
+        assert!((between(&closed) / between(&open) - 1.0).abs() < 0.02);
+        let behind = gathered(&closed, 3, 90.0) - gathered(&closed, 3, 32.0);
+        assert_eq!(behind, 0.0, "past the far wall");
+    }
+}
+
 /// A block whose points are all the same.
 fn even_block(at: [u32; 3], scattering: f32, extinction: f32, glow: [f32; 3]) -> MediumBlock {
     let points =
@@ -1747,7 +1802,7 @@ fn smoke_given_at_points_looks_like_a_box_of_it() {
     };
     let poses = [glam::Vec3::ZERO; 8];
     let boxed = LocalFogVolumeRow::new([-9., -9., -33.], [9., 9., -6.], medium(0.15, 0.6, glow));
-    let boxed = render_volume(&poses, false, &[boxed], Vec::new(), None);
+    let boxed = render_volume(&poses, false, &[boxed], Vec::new(), None, None);
     let blocks =
         [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[x, y]| even_block([x, y, 0], 0.09, 0.15, glow));
     let placed = PlacedMedium {
@@ -1764,7 +1819,7 @@ fn smoke_given_at_points_looks_like_a_box_of_it() {
     let mut row =
         LocalFogVolumeRow::new([-9., -9., -60.], [9., 9., -6.], medium(1.0, 1.0, [0.0; 3]));
     row.grid = 7;
-    let given = render_volume(&poses, false, &[row], vec![placed], None);
+    let given = render_volume(&poses, false, &[row], vec![placed], None, None);
     // The columns' last slices, and the pixels they are at.
     let column = |c: usize| &boxed[(c * 256 + 127) * 4..][..4];
     let pixel = |c: usize| &given[c * 4..][..4];
@@ -2066,7 +2121,7 @@ fn wisps_tear_smoke_apart_and_leave_as_much_of_it() {
             rows.push(row);
         }
         let poses = vec![glam::Vec3::ZERO; frames];
-        render_volume(&poses, false, &rows, live, Some(0.4))
+        render_volume(&poses, false, &rows, live, Some(0.4), None)
     };
     let smoke = |frames, speed, torn| smoke_in(&[(-1, 0, 2)], frames, speed, torn);
     // What each pixel's ray meets of it.
