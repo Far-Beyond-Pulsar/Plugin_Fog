@@ -89,7 +89,8 @@ impl RayFogVolumeSourceRow {
             density: volume.density.max(0.0),
             anisotropy: volume.anisotropy.clamp(-0.99, 0.99),
             intensity: volume.intensity.max(0.0),
-            max_distance: volume.max_distance.max(1.0),
+            // 0 is the row's word for "as far as the project setting".
+            max_distance: volume.max_distance.max(0.0),
             tint: [
                 volume.tint[0],
                 volume.tint[1],
@@ -257,6 +258,22 @@ mod tests {
         // The join's enabled word is where the source gate reads it.
         let words: [u32; 40] = bytemuck::cast(source.row_words());
         assert_eq!(words[12], 1);
+    }
+
+    /// It was marched for one metre from the camera only.
+    #[test]
+    fn a_new_volume_is_drawn_as_far_as_the_project_setting() {
+        let row_of = |max_distance| -> RayFogVolumeRow {
+            let volume = RayFogVolumeComponent {
+                max_distance,
+                ..Default::default()
+            };
+            bytemuck::cast(RayFogVolumeSourceRow::of(&volume).row_words())
+        };
+        assert_eq!(RayFogVolumeComponent::default().max_distance, 0.0);
+        assert_eq!(row_of(0.0).max_distance, 0.0);
+        assert_eq!(row_of(-3.0).max_distance, 0.0);
+        assert_eq!(row_of(40.0).max_distance, 40.0);
     }
 
     #[test]
