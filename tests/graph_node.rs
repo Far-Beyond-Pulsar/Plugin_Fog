@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use engine_backend::subsystems::render::helio_renderer::{pipelines, render_features};
 use helio::{DebugDrawState, PassBuildContext, RendererConfig};
-use helio_graph_asset::{NodeInstance, NodeRegistry, validate};
+use helio_graph_asset::{validate, NodeInstance, NodeRegistry};
 use helio_presets::Preset;
 use pulsar_scenedb::gpu::{EngineGpuContext, GpuMirrorHandle, SceneGpuConfig, SceneGpuStore};
 
@@ -20,6 +20,7 @@ const PLUGIN: &str = "pulsar.fog";
 /// type name of the pass it builds, and whether the pass declares resources.
 const NODES: &[(&str, &str, &str, bool)] = &[
     ("helio.pass.fog_shadow", "helio.fog", "FogShadowPass", true),
+    ("helio.pass.fog_haze", "helio.fog", "FogHazePass", true),
     (
         "helio.pass.volumetric_fog",
         "helio.fog",
@@ -42,8 +43,12 @@ struct Case {
 const CASES: &[Case] = &[Case {
     name: "deferred",
     preset: |_| Preset::Deferred,
-    kinds: &["helio.pass.fog_shadow", "helio.pass.volumetric_fog"],
-    passes: &["FogShadowPass", "VolumetricFogPass"],
+    kinds: &[
+        "helio.pass.fog_shadow",
+        "helio.pass.fog_haze",
+        "helio.pass.volumetric_fog",
+    ],
+    passes: &["FogShadowPass", "FogHazePass", "VolumetricFogPass"],
 }];
 
 /// The plugin gate is process-wide state and a wgpu device is one at a time

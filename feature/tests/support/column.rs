@@ -10,11 +10,13 @@ use helio_core::{
     ScenePayloads,
 };
 use helio_frame_api::lighting::sky::{SKY_FRAME, SKY_TABLE};
+use helio_frame_api::lighting::sun_transmittance::{self, Maps, MapsPass};
 use helio_frame_api::shelter::{self, ShelterFrame};
 use helio_light_api::{GpuLight, LIGHT_LIST};
-use helio_pass_volumetric_fog::weather::{WeatherRound, WEATHER_ROUND};
+use helio_pass_volumetric_fog::haze::FogHazePass;
+use helio_pass_volumetric_fog::weather::{WeatherMaps, WeatherRound, WEATHER_ROUND};
 use helio_pass_volumetric_fog::{
-    GlobalFogRow, VolumetricFogPass, VolumetricFogSettingsRow, GLOBAL_FOG_MEDIA,
+    FogSettings, GlobalFogRow, VolumetricFogPass, VolumetricFogSettingsRow, GLOBAL_FOG_MEDIA,
     VOLUMETRIC_FOG_SETTINGS,
 };
 use wgpu::util::DeviceExt;
@@ -29,6 +31,7 @@ struct Frame {
     camera: wgpu::Buffer,
     data: GpuCameraUniforms,
     projection: SceneBufferProjection,
+    count: u64,
 }
 
 impl SceneInput for Frame {
@@ -51,7 +54,7 @@ impl SceneInput for Frame {
         0
     }
     fn frame_count(&self) -> u64 {
-        1
+        self.count
     }
     fn scene_buffers(&self) -> &SceneBufferProjection {
         &self.projection
@@ -170,7 +173,46 @@ pub struct Seen {
 
 /// The light that the columns at the left edge, in the middle and at the right
 /// edge send the camera, and the share of what is behind that they let through.
-pub fn columns((device, queue): &(Arc<wgpu::Device>, Arc<wgpu::Queue>), seen: Seen) -> [Vec4; 3] {
+#[allow(dead_code)] // Not every test that includes this file sees the fog alone.
+pub fn columns(gpu: &(Arc<wgpu::Device>, Arc<wgpu::Queue>), seen: Seen) -> [Vec4; 3] {
+    drawn(gpu, seen, None, true).0
+}
+
+/// What the haze over the scene leaves of the sun at some points.
+#[allow(dead_code)] // Not every test that includes this file asks for it.
+#[derive(Clone, Copy)]
+pub struct Haze<'a> {
+    pub to_sun: Vec3,
+    pub points: &'a [Vec3],
+    /// Media beside the frame's own.
+    pub others: &'a [GlobalFogRow],
+}
+
+const SHARE: &str = "
+//!use sun_transmittance
+@group(0) @binding(0) var sun_transmittance_map: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> sun_transmittance_frame: SunTransmittanceFrame;
+@group(0) @binding(2) var<storage, read> points: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read_write> shares: array<vec4<f32>>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    // The first is the way to the sun.
+    let p = points[id.x + 1u].xyz;
+    let share = sun_transmittance_towards(points[0].xyz, p);
+    // A surface that knows its sun takes the same, and another sun nothing.
+    let same = all(share == sun_transmittance_at(p)) && all(sun_transmittance_towards(-points[0].xyz, p) == vec3<f32>(1.0));
+    shares[id.x] = vec4<f32>(share, select(0.0, 1.0, same));
+}
+";
+
+/// [`columns`] where the haze may be worked out too, and the share of the sun it
+/// leaves at each of its points. Without `froxels` no fog is drawn (all zero).
+pub fn drawn(
+    (device, queue): &(Arc<wgpu::Device>, Arc<wgpu::Queue>),
+    seen: Seen,
+    haze: Option<Haze<'_>>,
+    froxels: bool,
+) -> ([Vec4; 3], Vec<Vec3>) {
     let init = |contents: &[u8], usage| {
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("fog column"),
@@ -196,6 +238,8 @@ pub fn columns((device, queue): &(Arc<wgpu::Device>, Arc<wgpu::Queue>), seen: Se
         max_distance: seen.depth,
         ..Default::default()
     };
+    let mut media = vec![seen.medium];
+    media.extend(haze.iter().flat_map(|haze| haze.others));
     let handles = [
         (
             LIGHT_LIST,
@@ -205,7 +249,7 @@ pub fn columns((device, queue): &(Arc<wgpu::Device>, Arc<wgpu::Queue>), seen: Se
         (
             GLOBAL_FOG_MEDIA.name(),
             size_of::<GlobalFogRow>(),
-            init(bytemuck::bytes_of(&seen.medium), rows),
+            init(bytemuck::cast_slice(&media), rows),
         ),
         (
             VOLUMETRIC_FOG_SETTINGS.name(),
@@ -267,7 +311,21 @@ pub fn columns((device, queue): &(Arc<wgpu::Device>, Arc<wgpu::Queue>), seen: Se
             map: map.create_view(&Default::default()),
         }));
     }
-    graph.add_pass(Box::new(VolumetricFogPass::new(device)));
+    let maps = Maps::new(device, Vec::new());
+    let weather = WeatherMaps::default();
+    if haze.is_some() {
+        graph.add_pass(Box::new(MapsPass::new(maps.clone())));
+        graph.add_pass(Box::new(FogHazePass::new(
+            device,
+            maps.clone(),
+            &FogSettings::default(),
+            weather.clone(),
+        )));
+    }
+    if froxels {
+        let pass = VolumetricFogPass::new(device).with_weather(weather);
+        graph.add_pass(Box::new(pass));
+    }
     let module = helio_core::shader::module(device, "read fog", READ);
     graph.add_pass(Box::new(ReadFog::new(
         device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -304,30 +362,85 @@ pub fn columns((device, queue): &(Arc<wgpu::Device>, Arc<wgpu::Queue>), seen: Se
         payloads.insert(&WEATHER_ROUND, Arc::new(weather));
         projection.set_payloads(payloads);
     }
-    let frame = Frame {
+    let mut frame = Frame {
         device: device.clone(),
         queue: queue.clone(),
         camera: init(bytemuck::cast_slice(&[data; 2]), rows),
         data,
         projection,
+        count: 0,
     };
-    graph.execute(&frame, &target, &target).unwrap();
+    // The haze's pass joins once the graph has read which rows are live.
+    for _ in 0..if haze.is_some() { 4 } else { 1 } {
+        frame.count += 1;
+        graph.execute(&frame, &target, &target).unwrap();
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    }
+    let shares = haze.map_or_else(Vec::new, |haze| {
+        let points: Vec<[f32; 4]> = [haze.to_sun]
+            .iter()
+            .chain(haze.points)
+            .map(|p| p.extend(0.0).to_array())
+            .collect();
+        let asked = init(bytemuck::cast_slice(&points), rows);
+        let answered = init(&vec![0; 16 * haze.points.len()], rows);
+        let module = helio_core::shader::module_with(
+            device,
+            "haze's share",
+            SHARE,
+            &[sun_transmittance::SNIPPET],
+        );
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                (0, wgpu::BindingResource::TextureView(&maps.map)),
+                (1, maps.frame.as_entire_binding()),
+                (2, asked.as_entire_binding()),
+                (3, answered.as_entire_binding()),
+            ]
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }),
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(haze.points.len() as u32, 1, 1);
+        }
+        queue.submit([encoder.finish()]);
+        let shares = read(device, queue, &answered);
+        assert!(shares.iter().all(|share| share.w == 1.0), "{shares:?}");
+        shares.iter().map(|share| share.truncate()).collect()
+    });
+    let columns = read(device, queue, &output);
+    (std::array::from_fn(|i| columns[i]), shares)
+}
 
+fn read(device: &wgpu::Device, queue: &wgpu::Queue, source: &wgpu::Buffer) -> Vec<Vec4> {
     let read = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: READ_BYTES,
+        size: source.size(),
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(&output, 0, &read, 0, READ_BYTES);
+    encoder.copy_buffer_to_buffer(source, 0, &read, 0, source.size());
     queue.submit([encoder.finish()]);
     read.slice(..)
         .map_async(wgpu::MapMode::Read, |r| r.unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     let bytes = read.slice(..).get_mapped_range().unwrap().to_vec();
     let v: &[f32] = bytemuck::cast_slice(&bytes);
-    [0, 4, 8].map(|i| Vec4::from_slice(&v[i..]))
+    v.chunks(4).map(Vec4::from_slice).collect()
 }
 
 pub fn gpu() -> Option<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> {
