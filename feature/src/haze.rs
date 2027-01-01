@@ -59,6 +59,10 @@ pub struct FogHazePass {
     live: bool,
     on: bool,
     cache: GpuCache,
+    probe: wgpu::Buffer,
+    staging: wgpu::Buffer,
+    tick: u32,
+    mapped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl FogHazePass {
@@ -119,6 +123,7 @@ impl FogHazePass {
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
                 entry(7, buffer(storage(false), sun_transmittance::FRAME_BYTES)),
+                entry(12, buffer(storage(false), 128)),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -158,6 +163,20 @@ impl FogHazePass {
             live: false,
             on: false,
             cache: GpuCache::new(),
+            probe: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Haze Probe"),
+                size: 128,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            staging: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Haze Probe Staging"),
+                size: 128,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            tick: 0,
+            mapped: Default::default(),
         }
     }
 }
@@ -227,6 +246,7 @@ impl RenderPass for FogHazePass {
                     bind(5, wgpu::BindingResource::TextureView(&weather.points)),
                     bind(6, wgpu::BindingResource::Sampler(&self.sampler)),
                     bind(7, self.maps.frame.as_entire_binding()),
+                    bind(12, self.probe.as_entire_binding()),
                 ],
             },
         );
@@ -238,6 +258,32 @@ impl RenderPass for FogHazePass {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, Some(&group), &[]);
         pass.dispatch_workgroups(1, 1, 1);
+        drop(pass);
+        // Temporary probe: copy every 120 frames, map later, print when mapped.
+        use std::sync::atomic::Ordering;
+        self.tick += 1;
+        match self.tick % 120 {
+            1 => cmds.copy_buffer_to_buffer(&self.probe, 0, &self.staging, 0, 128),
+            10 => {
+                let mapped = self.mapped.clone();
+                self.staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                    mapped.store(r.is_ok(), Ordering::SeqCst)
+                });
+            }
+            110 => {
+                if self.mapped.swap(false, Ordering::SeqCst) {
+                    let v: Vec<f32> = bytemuck::cast_slice(&self.staging.slice(..).get_mapped_range()).to_vec();
+                    use std::io::Write;
+                    let out = std::env::var("JOB_OUT").unwrap_or_default();
+                    let file = std::fs::OpenOptions::new().create(true).append(true).open(format!("{out}/probe.txt"));
+                    if let Ok(mut file) = file {
+                        let _ = writeln!(file, "HAZEPROBE tick {} {v:?}", self.tick);
+                    }
+                    self.staging.unmap();
+                }
+            }
+            _ => {}
+        }
         Ok(())
     }
 }

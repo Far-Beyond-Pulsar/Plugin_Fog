@@ -31,6 +31,8 @@ override LIGHT_DISTANCE: f32 = 1000.0;
 const THIN: f32 = 0.5;
 const THICK: f32 = 2.0;
 
+@group(0) @binding(12) var<storage, read_write> probe: array<vec4<f32>, 8>;
+
 // Media rows are indexed by entity, mostly holes: one group finds the live ones.
 const SCAN_THREADS: u32 = 256u;
 const MOST_LAYERS: u32 = 64u;
@@ -81,6 +83,12 @@ fn cs_haze(@builtin(local_invocation_index) lid: u32) {
     let has_sun = sky_frame.planet.w > 0.5 && sky_frame.directional_light_count.y != 0u;
     let is_there = count > 0u && has_sun && fog_globals.enabled != 0u;
     if lid == 0u {
+        probe[0] = vec4<f32>(f32(count), f32(has_sun), f32(is_there), f32(arrayLength(&global_media)));
+        probe[1] = vec4<f32>(sky_frame.planet.w, f32(sky_frame.directional_light_count.y), dot(sky_frame.sun.xyz, normalize(eye)), f32(fog_globals.enabled));
+        probe[2] = vec4<f32>(weather_frame.reach, here.takes.x, here.takes.y, here.takes.z);
+        var rows = 0u;
+        for (var i = 0u; i < arrayLength(&global_media); i++) { if global_media[i].enabled != 0u { rows += 1u; } }
+        probe[3] = vec4<f32>(f32(rows), here.takes.w, here.ground.x, here.ground.y);
         if is_there {
             // Heights are closest around where the layer begins that thins the
             // fastest, and over its planet.
@@ -127,4 +135,9 @@ fn cs_haze(@builtin(local_invocation_index) lid: u32) {
         }
     }
     sun_transmittance_frame.haze.shares[lid] = vec4<f32>(share, 0.0);
+    if lid == SUN_HAZE_HEIGHTS / 2u {
+        probe[4] = vec4<f32>(depth, share);
+        probe[5] = vec4<f32>(albedo, g);
+        probe[6] = vec4<f32>(rise, wg_middle, wg_cos_zenith, 0.0);
+    }
 }
