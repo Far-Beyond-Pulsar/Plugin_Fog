@@ -272,7 +272,7 @@ impl RenderPass for FogHazePass {
             }
             110 => {
                 if self.mapped.swap(false, Ordering::SeqCst) {
-                    let v: Vec<f32> = bytemuck::cast_slice(&self.staging.slice(..).get_mapped_range()).to_vec();
+                    let v: Vec<f32> = bytemuck::cast_slice(&self.staging.slice(..).get_mapped_range().expect("mapped")).to_vec();
                     use std::io::Write;
                     let out = std::env::var("JOB_OUT").unwrap_or_default();
                     let file = std::fs::OpenOptions::new().create(true).append(true).open(format!("{out}/probe.txt"));
