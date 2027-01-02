@@ -146,4 +146,5 @@ impl RayFogVolumeRow {
 // engine's SceneDB component embed them.
 unsafe impl pulsar_scenedb::Pod for RayFogRow {}
 
+// SAFETY: as for `RayFogRow`.
 unsafe impl pulsar_scenedb::Pod for RayFogVolumeRow {}
