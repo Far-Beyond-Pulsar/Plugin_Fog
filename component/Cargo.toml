@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Fog (pulsar.fog): the global fog and local fog volume components, their rows, their row join and the plugin's Helio feature set (volumetric fog and its composite)"
 
+[package.metadata.cargo-shear]
+# Named only to turn on a feature.
+ignored = ["helio_component"]
+
 # The plugin's root crate (`fog_plugin`) submits what this crate defines:
 # the component classes, the scene rows and the render feature.
 [lib]

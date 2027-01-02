@@ -5,6 +5,10 @@ edition = "2021"
 description = "Helio render feature: ray fog, a medium seen only where light crosses it (global and local volumes)"
 license = "MPL-2.0"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_reflection"]
+
 [features]
 default = ["gpu"]
 # The passes. Without it the crate is its rows' plain data: what a dedicated
