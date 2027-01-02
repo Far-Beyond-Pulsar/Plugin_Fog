@@ -2,7 +2,8 @@
 //! published as the frame's integrated medium (`helio_frame_api::media`),
 //! which the frame's media composite puts over the scene colour. The media given
 //! at points ([`crate::LIVE_MEDIA`]) are a layer of their own, and cast a shadow
-//! ([`crate::shadow`]).
+//! ([`crate::shadow`]); the global media dim the sun for what is under them
+//! ([`crate::haze`]).
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use helio_frame_api::rays::stream::RegisterRayTracer;
 use helio_frame_api::{air_light, media, shelter, wind, FrameNode, Slot};
 
 use crate::grids::Grids;
+use crate::haze::{FogHazePass, FogHazePorts};
 use crate::shadow::{FogShadowPass, FogShadowPorts};
 use crate::weather::WeatherMaps;
 use crate::{FogSettings, VolumetricFogPass, GLOBAL_FOG_MEDIA, LOCAL_FOG_MEDIA};
@@ -34,6 +36,7 @@ impl Feature for FogFeature {
         // What shader hot reload may swap without rebuilding the graph.
         registrar.swappable::<VolumetricFogPass>();
         registrar.swappable::<FogShadowPass>();
+        registrar.swappable::<FogHazePass>();
         registrar.consumes(helio_light_api::SCENE_LIGHTS);
         registrar.consumes(GLOBAL_FOG_MEDIA);
         registrar.consumes(LOCAL_FOG_MEDIA);
@@ -57,6 +60,33 @@ impl Feature for FogFeature {
             .with_ports::<FogShadowPorts>()
             .once_per_frame()
             .in_slot(Slot::Prepare, LOW_MEDIA_ORDER + 10),
+        );
+        registrar.node(
+            pass_node(
+                "fog_haze",
+                "Fog: Sun Under Haze",
+                "Passes: Scene Prep",
+                "Works out how much of the sun thick haze, dust and mist leave for the ground under them.",
+                |build| {
+                    let settings = build
+                        .env
+                        .setting::<FogSettings>()
+                        .copied()
+                        .unwrap_or_default();
+                    // No fog is drawn, so none takes the sun away.
+                    if settings.row.enabled == 0 {
+                        return Ok(());
+                    }
+                    let maps = sun_transmittance::request(build);
+                    let weather = build.env.shared(WeatherMaps::default).clone();
+                    let pass = FogHazePass::new(build.env.device, maps, &settings, weather);
+                    build.graph.add_pass(Box::new(pass));
+                    Ok(())
+                },
+            )
+            .with_ports::<FogHazePorts>()
+            .once_per_frame()
+            .in_slot(Slot::Prepare, LOW_MEDIA_ORDER + 20),
         );
         registrar.node(
             pass_node(
