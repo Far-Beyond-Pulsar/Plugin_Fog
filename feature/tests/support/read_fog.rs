@@ -3,6 +3,9 @@
 //! clears the buffer, which therefore needs `COPY_DST`. With
 //! [`ReadFog::layer`] it is the media's layer (`media::LAYER`) instead.
 
+// Not every test that includes this file draws a layer.
+#![allow(dead_code)]
+
 use helio_core::graph::ports::{Io, Opt, Port, PortDecl, Ports, Value};
 use helio_core::PortReads;
 use helio_frame_api::media;
@@ -31,7 +34,6 @@ pub struct ReadFog {
 }
 
 impl ReadFog {
-    #[allow(dead_code)] // Not every test that includes this file draws one.
     pub fn layer(mut self) -> Self {
         self.layer = true;
         self

@@ -21,7 +21,7 @@ fn field(state: &LevelEditorState, id: &str, name: &str) -> f64 {
 }
 
 #[test]
-#[allow(clippy::disallowed_methods)] // A level file outside any project.
+#[expect(clippy::disallowed_methods)] // A level file outside any project.
 fn ray_fog_entries_create_defaults_edit_live_and_survive_a_save() {
     for (entry, class) in [
         ("environment_ray_fog", "RayFogComponent"),
@@ -59,7 +59,7 @@ fn ray_fog_entries_create_defaults_edit_live_and_survive_a_save() {
         let path =
             std::env::temp_dir().join(format!("pulsar-fog19-{}-{class}.level", std::process::id()));
         level_io::save_to_file(&state.scene.world(), &path).unwrap();
-        let mut loaded = LevelEditorState::new();
+        let loaded = LevelEditorState::new();
         let result = level_io::load_from_file(&mut loaded.scene.world_mut(), &path);
         std::fs::remove_file(&path).ok();
         result.unwrap();

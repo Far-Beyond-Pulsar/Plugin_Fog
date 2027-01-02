@@ -319,7 +319,7 @@ fn a_point_on_a_columns_ray_projects_to_the_column_at_its_depth() {
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     );
     let position = glam::Vec3::new(12.0, 3.0, -7.0);
-    let view = glam::Mat4::look_at_rh(
+    let view = glam::camera::rh::view::look_at_mat4(
         position,
         position + glam::Vec3::new(0.4, -0.2, -1.0),
         glam::Vec3::Y,
@@ -1535,7 +1535,7 @@ fn smooth_case(local: bool) {
             },
         ))));
         scene.frame += 1;
-        graph.execute(&mut scene, &target, &target).unwrap();
+        graph.execute(&scene, &target, &target).unwrap();
         columns = floats(&read(&device, &queue, &output));
     }
     let mut worst = 0.0f32;
@@ -1777,7 +1777,7 @@ fn render_volume(
             scene.projection.set_payloads(payloads);
         }
         scene.frame += 1;
-        graph.execute(&mut scene, &target, &depth).unwrap();
+        graph.execute(&scene, &target, &depth).unwrap();
         columns = floats(&read(&device, &queue, &output));
     }
     columns
@@ -2098,7 +2098,7 @@ fn fog_under_an_even_light(extinction: f32, albedo: f32, anisotropy: f32) -> [f3
             });
         scene.projection = SceneBufferProjection::from_handles(handles);
         scene.frame += 1;
-        graph.execute(&mut scene, &target, &target).unwrap();
+        graph.execute(&scene, &target, &target).unwrap();
     }
     floats(&read(&device, &queue, &output)).try_into().unwrap()
 }
