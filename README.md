@@ -1,13 +1,30 @@
-# Plugin_Fog
+# Fog
 
-Global and local fog media: their components, rows and the renderer features that make them visible: volumetric fog, and ray fog, a medium seen only where light crosses it.
+Fill a level or a part of it with fog, and make shafts of sunlight and the cones of spot lights visible.
+
+## Getting started
+
+Open the **World** tab next to Properties. Under the environment, choose **Add component** and pick **Global Fog** or **Local Fog Volume**.
+
+For shafts of light, turn on **Ray Fog** in the project settings (`ray_fog.enabled`), then add **Ray Fog** and look towards the sun through something with gaps in it.
+
+## What you need
+
+Pulsar. The plugin comes with the engine and is on by default, so there is nothing to install. A project can turn it off in its `Pulsar.toml`:
+
+```toml
+[plugins]
+"pulsar.fog" = false
+```
+
+## For developers
 
 `pulsar.fog` ("Fog") is a plugin of
 [Pulsar-Native](https://github.com/Far-Beyond-Pulsar/Pulsar-Native), the engine and editor that renders with
 [Helio](https://github.com/Far-Beyond-Pulsar/Helio). Pulsar-Native vendors this repository as a git submodule
 at `plugins/vendor/fog`.
 
-## What it owns
+### What it owns
 
 The plugin brings everything about its kind: its data and methods, the contracts other plugins read, how it is
 drawn, its settings and its editor UI. The engine and Helio do not know it by name.
@@ -63,7 +80,7 @@ drawn, its settings and its editor UI. The engine and Helio do not know it by na
 - **Its examples and GPU tests** draw whole scenes, so they also use the plugins for lights, meshes, materials, sky, GI and post.
   The plugin itself does not need them.
 
-## Render graph nodes
+### Render graph nodes
 
 Every pass the plugin's feature adds to the default pipeline is a node of `.rendergraph` assets, registered from its feature (`registrar.node`, so only while the plugin is enabled) with generated pins, an `Enabled` parameter and the default placement below. A graph naming one while `pulsar.fog` is disabled fails validation with the plugin named. Test: `tests/graph_node.rs`; see Pulsar-Native's `docs/public/docs/engine-dev/rendering/render-graph.md` ("Plugin nodes").
 
@@ -73,7 +90,7 @@ Every pass the plugin's feature adds to the default pipeline is a node of `.rend
 | `helio.pass.volumetric_fog` | Fog: Volumetric | Media slot, order 0 |
 | `helio.pass.ray_fog` | Fog: Ray Fog | Media slot, order 20 (only while ray fog is on) |
 
-## Building and testing
+### Building and testing
 
 Like [Plugin_Physics](https://github.com/Far-Beyond-Pulsar/Plugin_Physics), this plugin's crates are members
 of Pulsar-Native's workspace: their dependencies are `workspace = true`, and
@@ -97,7 +114,7 @@ dependency-first: merge here, re-pin `plugins/vendor/fog` in Pulsar-Native to
 this repository's `main`, then merge the Pulsar-Native PR (Pulsar-Native's
 `docs/public/docs/engine-dev/foundations/crates.md`, "Submodule pins").
 
-## Architecture
+### Architecture
 
 - [Every object kind is a plugin](https://github.com/Far-Beyond-Pulsar/Helio/blob/main/docs/architecture/plugin-migration.md): the
   rule, what Helio is, the plugin table and the "As built" notes of each
@@ -113,6 +130,6 @@ History before 2026-11-02 (when the plugin moved into Pulsar-Native) is in
 Helio's repository; this repository's history starts with that move
 (`git subtree split` of `plugins/vendor/fog`).
 
-## License
+### License
 
 MPL-2.0, as the rest of Pulsar (`LICENSE`).
