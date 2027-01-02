@@ -53,7 +53,7 @@ fn to_half(v: f32) -> u16 {
 
 /// The camera at the origin looking along -Z, still since the last frame.
 fn cameras() -> [GpuCameraUniforms; 2] {
-    let proj = Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1);
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1);
     let mut camera: GpuCameraUniforms = bytemuck::Zeroable::zeroed();
     camera.view = Mat4::IDENTITY.to_cols_array();
     camera.proj = proj.to_cols_array();
@@ -674,12 +674,14 @@ fn the_cascade_texels_are_read_from_the_solved_faces() {
     // `LightMatrix`: the matrix, the atlas rectangle, then the policy (its z the tile).
     let mut faces = Vec::new();
     for radius in [8.0_f32, 40.0, 250.0, 500.0] {
-        let view = Mat4::look_at_rh(
+        let view = glam::camera::rh::view::look_at_mat4(
             glam::Vec3::new(30.0, 4000.0, -20.0),
             glam::Vec3::new(30.0, 0.0, -20.0),
             glam::Vec3::Z,
         );
-        let proj = Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, 8000.0);
+        let proj = glam::camera::rh::proj::directx::orthographic(
+            -radius, radius, -radius, radius, 0.1, 8000.0,
+        );
         faces.extend_from_slice(bytemuck::cast_slice(&(proj * view).to_cols_array()));
         faces.extend_from_slice(bytemuck::cast_slice(&[0.0_f32; 4]));
         faces.extend_from_slice(bytemuck::cast_slice(&[0_u32, 0, TILE, 2]));

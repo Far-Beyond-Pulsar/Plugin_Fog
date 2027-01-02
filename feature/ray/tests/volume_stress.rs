@@ -3,7 +3,7 @@
 //! step stays bounded however many rows there are. Needs a GPU adapter (lavapipe
 //! works); skips without one.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Quat, Vec3};
 use helio_light_api::{GpuLight, LightType};
 use helio_pass_ray_fog::{RayFogPass, RayFogRow, RayFogVolumeRow, MAX_SCENE_VOLUMES, MAX_VOLUMES};
 use wgpu::util::DeviceExt;
@@ -90,7 +90,7 @@ impl Resolve {
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
         // The eye (position_near) stays at 0.
         let mut camera: helio_core::GpuCameraUniforms = bytemuck::Zeroable::zeroed();
-        let view_proj = Mat4::perspective_rh(1.2, 16.0 / 9.0, 0.1, 1000.0);
+        let view_proj = glam::camera::rh::proj::directx::perspective(1.2, 16.0 / 9.0, 0.1, 1000.0);
         camera.view_proj = view_proj.to_cols_array();
         let camera = [camera.with_coordinate_space(space); 2];
         // `RayFogGlobals`: the stats counters are slots 0 to 2.

@@ -357,7 +357,7 @@ fn quadrature(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 
     /// [`trace`], in this weather and by rays of this space.
-    #[allow(clippy::too_many_arguments)] // A test's scene, a row of them.
+    #[expect(clippy::too_many_arguments)] // A test's scene, a row of them.
     fn trace_in(
         (weather, space): (Option<&WeatherRound>, u32),
         globals: &[GlobalFogRow],

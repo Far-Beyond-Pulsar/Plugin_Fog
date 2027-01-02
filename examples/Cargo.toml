@@ -5,6 +5,10 @@ edition = "2021"
 publish = false
 description = "The fog plugin's standalone hosts on Helio: the volumetric fog demo"
 
+[package.metadata.cargo-shear]
+# Named only to turn on a feature.
+ignored = ["helio-mats"]
+
 [features]
 default = ["gpu"]
 gpu = []
@@ -23,16 +27,13 @@ path = "ray_fog_probe.rs"
 
 [dependencies]
 example_scene = { workspace = true }
-helio-light-host = { workspace = true }
 helio-light-api = { workspace = true }
 helio-mesh-host = { workspace = true }
 helio-mats = { workspace = true, features = ["host-rows"] }
 env_logger = { workspace = true }
 glam = { workspace = true }
 helio = { workspace = true }
-helio-core = { workspace = true }
 helio-feature-api = { workspace = true }
-helio-mesh-api = { workspace = true }
 helio-pass-post-volumes = { workspace = true, features = ["host-rows"] }
 helio-pass-volumetric-fog = { workspace = true, features = ["host-rows"] }
 helio-pass-ray-fog = { workspace = true, features = ["host-rows"] }

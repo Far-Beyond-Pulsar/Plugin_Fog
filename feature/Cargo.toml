@@ -5,6 +5,10 @@ edition = "2021"
 description = "Helio render pass: helio-pass-volumetric-fog"
 license = "MPL-2.0"
 
+[package.metadata.cargo-shear]
+# `ignored`: named only by what the macros expand to, or to turn on a feature.
+ignored = ["helio-pass-post-volumes", "pulsar_reflection"]
+
 [features]
 default = ["gpu"]
 # The passes. Without it the crate is its rows' plain data: what a dedicated
@@ -14,7 +18,6 @@ gpu = [
     "dep:helio-light-api",
     "dep:helio-mesh-api",
     "dep:helio-mats",
-    "dep:helio-portal-api",
     "dep:helio-scene-join",
     "dep:helio-frame-api",
     "dep:helio-feature-api",
@@ -28,7 +31,7 @@ gpu = [
 ]
 # Row components for standalone hosts (`host_rows`): examples and tests
 # enable it; engines derive the rows from their own components.
-host-rows = ["gpu", "dep:helio-components", "dep:pulsar_scenedb_derive", "dep:serde_json"]
+host-rows = ["gpu", "dep:helio-components", "dep:pulsar_scenedb_derive"]
 
 [dependencies]
 # The media that other plugins simulate.
@@ -37,10 +40,8 @@ helio-light-api = { workspace = true, optional = true }
 # What the shafts' rays meet, in a graph without shadow maps.
 helio-mesh-api = { workspace = true, optional = true }
 helio-mats = { workspace = true, optional = true }
-helio-portal-api = { workspace = true, optional = true }
 helio-components = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
 helio-frame-api = { workspace = true, optional = true }
 helio-feature-api = { workspace = true, optional = true }
