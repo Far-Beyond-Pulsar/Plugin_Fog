@@ -117,15 +117,6 @@ impl Join {
         staging.unmap();
         out
     }
-
-    fn row<T: bytemuck::Pod>(
-        &self,
-        out: &SceneBufferProjection,
-        key: &'static str,
-        instance: Entity,
-    ) -> T {
-        self.read::<T>(out, key)[instance.index() as usize]
-    }
 }
 
 fn place(scene: &mut SceneDb, name: &str, transform: Transform) -> Entity {
